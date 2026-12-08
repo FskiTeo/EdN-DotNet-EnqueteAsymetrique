@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Enquete.Client/Enquete.Client.csproj" />
+  <Project Path="Enquete.Server/Enquete.Server.csproj" />
+  <Project Path="Enquete.Shared/Enquete.Shared.csproj" />
+  <Project Path="Enquete.Tests/Enquete.Tests.csproj" />
+</Solution>
