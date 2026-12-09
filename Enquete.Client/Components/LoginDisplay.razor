@@ -1,0 +1,33 @@
+@inject NavigationManager Navigation
+
+<AuthorizeView>
+    <Authorized>
+        @{
+            var displayName = context.User.GetDisplayName();
+            var roles = context.User.GetEnqueteRoles();
+            var habilitation = context.User.GetHabilitationDisplay();
+        }
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <span class="fw-semibold">@displayName</span>
+            @foreach (var role in roles)
+            {
+                <span class="badge bg-primary">@role</span>
+            }
+            @if (!string.IsNullOrWhiteSpace(habilitation))
+            {
+                <span class="badge bg-secondary">Habilitation : @habilitation</span>
+            }
+            <button type="button" class="btn btn-link nav-link" @onclick="BeginLogOut">Se déconnecter</button>
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <a class="btn btn-outline-primary btn-sm" href="authentication/login">Se connecter</a>
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    private void BeginLogOut()
+    {
+        Navigation.NavigateToLogout("authentication/logout");
+    }
+}
