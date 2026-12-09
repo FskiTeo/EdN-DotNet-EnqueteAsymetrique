@@ -1,7 +1,57 @@
 ﻿@page "/"
 
-<PageTitle>Home</PageTitle>
+<PageTitle>Accueil - Enquête Asymétrique</PageTitle>
 
-<h1>Hello, world!</h1>
+<h1>Enquête Asymétrique</h1>
 
-Welcome to your new app.
+<AuthorizeView>
+    <Authorizing>
+        <p class="text-muted">Vérification de votre session en cours...</p>
+    </Authorizing>
+    <Authorized>
+        @{
+            var displayName = context.User.GetDisplayName();
+            var roles = context.User.GetEnqueteRoles();
+            var habilitation = context.User.GetHabilitationDisplay();
+        }
+        <div class="card mt-3">
+            <div class="card-header">Session active</div>
+            <div class="card-body">
+                <p class="mb-2">
+                    <strong>Agent :</strong> @displayName
+                </p>
+                <p class="mb-2">
+                    <strong>Rôle(s) métier :</strong>
+                    @if (roles.Count > 0)
+                    {
+                        @foreach (var role in roles)
+                        {
+                            <span class="badge bg-primary me-1">@role</span>
+                        }
+                    }
+                    else
+                    {
+                        <span class="text-muted">Aucun rôle métier attribué</span>
+                    }
+                </p>
+                <p class="mb-0">
+                    <strong>Niveau d'habilitation :</strong>
+                    @if (!string.IsNullOrWhiteSpace(habilitation))
+                    {
+                        <span class="badge bg-secondary">@habilitation</span>
+                    }
+                    else
+                    {
+                        <span class="text-muted">Non renseigné</span>
+                    }
+                </p>
+            </div>
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <div class="alert alert-info mt-3" role="status">
+            <p class="mb-2">Vous n'êtes pas encore connecté. Authentifiez-vous via Keycloak pour accéder à votre espace d'enquête.</p>
+            <a class="btn btn-primary" href="authentication/login">Se connecter</a>
+        </div>
+    </NotAuthorized>
+</AuthorizeView>
