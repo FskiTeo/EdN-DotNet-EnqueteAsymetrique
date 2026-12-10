@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Enquete.Server.Configuration;
 using Enquete.Shared.Constants;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 
@@ -45,6 +46,8 @@ public static class KeycloakAuthenticationExtensions
                     OnMessageReceived = HandleOnMessageReceived
                 };
             });
+
+        services.AddTransient<IClaimsTransformation, KeycloakClaimsTransformation>();
 
         return services;
     }
