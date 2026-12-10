@@ -1,0 +1,240 @@
+{
+  "scenarioId": "operation-verre-brise",
+  "title": "Opération Verre Brisé",
+  "description": "Une fuite critique de brevets menace le laboratoire optique. Identifiez le responsable interne tout en déjouant les sabotages d'un agent double.",
+  "minPlayers": 3,
+  "maxPlayers": 4,
+  "phases": [
+    {
+      "phase": "Briefing",
+      "durationSeconds": 90,
+      "description": "Prise de connaissance des consignes de mission et de votre niveau d'habilitation."
+    },
+    {
+      "phase": "Enquete",
+      "durationSeconds": 600,
+      "description": "Inspection des cibles sensibles, analyse des journaux et transmission cloisonnée d'indices."
+    },
+    {
+      "phase": "Deliberation",
+      "durationSeconds": 120,
+      "description": "Confrontation finale des preuves et dépôt de l'accusation contre le suspect coupable."
+    }
+  ],
+  "targets": [
+    {
+      "targetId": "coffre_direction",
+      "label": "Coffre de la Direction",
+      "category": "Physique",
+      "description": "Coffre biométrique contenant les dossiers de propriété intellectuelle.",
+      "isInspectable": true,
+      "isSabotable": true,
+      "allowedRoles": []
+    },
+    {
+      "targetId": "serveur_logs",
+      "label": "Serveur de journaux d'accès",
+      "category": "Numérique",
+      "description": "Passerelle d'audit centralisant les connexions VPN et badges magnétiques.",
+      "isInspectable": true,
+      "isSabotable": true,
+      "allowedRoles": []
+    },
+    {
+      "targetId": "atelier_prototypes",
+      "label": "Atelier des prototypes optiques",
+      "category": "Site",
+      "description": "Salle blanche abritant les échantillons de verre haute réfraction.",
+      "isInspectable": true,
+      "isSabotable": true,
+      "allowedRoles": []
+    },
+    {
+      "targetId": "bureau_archives",
+      "label": "Bureau des archives RH",
+      "category": "Administratif",
+      "description": "Registre sécurisé des habilitations, notes de frais et audits internes.",
+      "isInspectable": true,
+      "isSabotable": false,
+      "allowedRoles": []
+    }
+  ],
+  "suspects": [
+    {
+      "suspectId": "suspect_morel",
+      "displayName": "Claire Morel",
+      "roleOrTitle": "Directrice R&D",
+      "summary": "Supervise le programme verre haute réfraction depuis cinq ans.",
+      "isCulprit": false,
+      "motive": null
+    },
+    {
+      "suspectId": "suspect_delacroix",
+      "displayName": "Henri Delacroix",
+      "roleOrTitle": "Responsable Sécurité SI",
+      "summary": "Détient un accès administrateur permanent sur les journaux d'audit.",
+      "isCulprit": true,
+      "motive": "Endettement dissimulé et revente des spécifications optiques à un consortium concurrent."
+    },
+    {
+      "suspectId": "suspect_keller",
+      "displayName": "Nadia Keller",
+      "roleOrTitle": "Ingénieure Matériaux",
+      "summary": "Responsable des tests de résistance thermique en salle blanche.",
+      "isCulprit": false,
+      "motive": null
+    },
+    {
+      "suspectId": "suspect_valmont",
+      "displayName": "Luc Valmont",
+      "roleOrTitle": "Auditeur Externe",
+      "summary": "Mandaté pour l'inspection trimestrielle de conformité ISO.",
+      "isCulprit": false,
+      "motive": null
+    }
+  ],
+  "clues": [
+    {
+      "clueId": "clue_badge_nocturne",
+      "title": "Relevé d'entrée nocturne",
+      "content": "Un badge de maintenance a ouvert le couloir Est à 02h14, deux minutes avant l'extraction chiffrée.",
+      "confidentiality": "Public",
+      "requiredHabilitation": "Public",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ],
+      "sourceTargetId": null,
+      "isInitialBriefingClue": true
+    },
+    {
+      "clueId": "clue_logs_ssh",
+      "title": "Session SSH privilégiée",
+      "content": "Le compte admin_si_hd a désactivé la journalisation distante pendant 180 secondes avant la copie.",
+      "confidentiality": "Restreint",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "analyste"
+      ],
+      "sourceTargetId": "serveur_logs",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_coffre_empreintes",
+      "title": "Trace sur le clavier du coffre",
+      "content": "Le code d'ouverture d'urgence généré par la cellule sécurité SI a été saisi juste après la relève.",
+      "confidentiality": "Confidentiel",
+      "requiredHabilitation": "Secret",
+      "targetRoles": [
+        "enqueteur"
+      ],
+      "sourceTargetId": "coffre_direction",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_prototype_fissure",
+      "title": "Échantillon manquant en salle blanche",
+      "content": "Le tiroir B4 est intact sans effraction, ce qui exclut une intrusion physique extérieure.",
+      "confidentiality": "Public",
+      "requiredHabilitation": "Public",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ],
+      "sourceTargetId": "atelier_prototypes",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_audit_financier",
+      "title": "Note confidentielle d'audit financier",
+      "content": "Henri Delacroix fait l'objet d'une procédure de saisie bancaire non déclarée depuis trois mois.",
+      "confidentiality": "Confidentiel",
+      "requiredHabilitation": "TopSecret",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ],
+      "sourceTargetId": "bureau_archives",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_canal_exfiltration",
+      "title": "Canal de couverture compromis",
+      "content": "Le relais de sauvegarde du serveur_logs reste vulnérable à une altération silencieuse.",
+      "confidentiality": "SecretCamp",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "agent_double"
+      ],
+      "sourceTargetId": "serveur_logs",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_alerte_intrusion",
+      "title": "Corrélation électrique et badge maître",
+      "content": "La micro-coupure a forcé le repli du contrôleur d'accès sur la clé maître détenue par la sécurité SI.",
+      "confidentiality": "Restreint",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ],
+      "sourceTargetId": null,
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_dossier_mj",
+      "title": "Synthèse Maître du Jeu",
+      "content": "Le coupable réel est Henri Delacroix (suspect_delacroix). Claire Morel dispose d'un alibi horodaté.",
+      "confidentiality": "MaitreDuJeu",
+      "requiredHabilitation": "TopSecret",
+      "targetRoles": [
+        "maitre_du_jeu"
+      ],
+      "sourceTargetId": null,
+      "isInitialBriefingClue": true
+    }
+  ],
+  "scriptedEvents": [
+    {
+      "eventId": "evt_coupure_courant",
+      "triggerPhase": "Enquete",
+      "triggerAfterSeconds": 120,
+      "message": "Alerte technique : une micro-coupure électrique vient de réinitialiser le contrôleur d'accès Nord.",
+      "category": "Alerte",
+      "unlockClueId": "clue_alerte_intrusion",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ]
+    },
+    {
+      "eventId": "evt_fenetre_sabotage",
+      "triggerPhase": "Enquete",
+      "triggerAfterSeconds": 240,
+      "message": "Fenêtre d'opportunité : la supervision automatique des journaux est suspendue pendant la maintenance.",
+      "category": "Covert",
+      "unlockClueId": null,
+      "targetRoles": [
+        "agent_double"
+      ]
+    },
+    {
+      "eventId": "evt_ouverture_deliberation",
+      "triggerPhase": "Deliberation",
+      "triggerAfterSeconds": 0,
+      "message": "La phase de délibération est ouverte : recoupez vos preuves avant de formuler l'accusation finale.",
+      "category": "Phase",
+      "unlockClueId": null,
+      "targetRoles": []
+    }
+  ],
+  "victoryConditions": {
+    "culpritSuspectId": "suspect_delacroix",
+    "maxFalseAccusations": 2,
+    "sabotagesRequiredForAgentDouble": 2,
+    "investigatorsVictorySummary": "L'équipe d'enquête a démasqué Henri Delacroix avant l'exfiltration complète des brevets.",
+    "agentDoubleVictorySummary": "L'agent double a saboté suffisamment d'infrastructures ou épuisé les accusations légitimes.",
+    "timeExpiredSummary": "Le délai d'enquête est écoulé avant toute accusation concluante."
+  }
+}
