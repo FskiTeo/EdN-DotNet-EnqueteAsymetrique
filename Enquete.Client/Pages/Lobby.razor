@@ -1,0 +1,664 @@
+@page "/lobby"
+@attribute [Authorize]
+@implements IDisposable
+@inject EnqueteHubClient HubClient
+
+<PageTitle>Lobby - Enquête Asymétrique</PageTitle>
+
+<h1>Lobby des parties</h1>
+
+<div class="card mt-3">
+    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <span>État réseau SignalR</span>
+        <div class="d-flex align-items-center gap-2">
+            <span class="badge @GetStatusBadgeClass(HubClient.Status)">@HubClient.Status</span>
+            @if (HubClient.Status == HubConnectionStatus.Disconnected)
+            {
+                <button type="button"
+                        class="btn btn-sm btn-primary"
+                        disabled="@_isBusy"
+                        @onclick="ReconnectAndRefreshAsync">
+                    Connecter
+                </button>
+            }
+            <button type="button"
+                    class="btn btn-sm btn-outline-primary"
+                    disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected)"
+                    @onclick="RefreshAsync">
+                Actualiser
+            </button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(CurrentError) || !string.IsNullOrWhiteSpace(_statusNotification))
+    {
+        <div class="card-body">
+            @if (!string.IsNullOrWhiteSpace(_statusNotification))
+            {
+                <div class="alert alert-info mb-2" role="status">
+                    @_statusNotification
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(CurrentError))
+            {
+                <div class="alert alert-danger mb-0" role="alert">
+                    <strong>Erreur :</strong> @CurrentError
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@if (_currentLobby is not null)
+{
+    <div class="card mt-3 border-primary">
+        <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div>
+                <strong>Salle d'attente</strong> —
+                <span>@GetScenarioTitle(_currentLobby.ScenarioId, _currentLobby.ScenarioTitle)</span>
+            </div>
+            <div class="d-flex align-items-center gap-2">
+                <code>@_currentLobby.SessionId</code>
+                <span class="badge @GetPhaseBadgeClass(_currentLobby.Phase)">@_currentLobby.Phase</span>
+            </div>
+        </div>
+        <div class="card-body">
+            <h2 class="h6">Joueurs présents (@_currentLobby.Players.Count)</h2>
+
+            @if (_currentLobby.Players.Count > 0)
+            {
+                <ul class="list-group mb-3">
+                    @foreach (var player in _currentLobby.Players)
+                    {
+                        <li class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-2">
+                            <div class="d-flex align-items-center gap-2">
+                                <span>@player.DisplayName</span>
+                                @if (player.IsGameMaster)
+                                {
+                                    <span class="badge bg-warning text-dark">Maître du Jeu</span>
+                                }
+                            </div>
+                            <span class="badge @(player.IsConnected ? "bg-success" : "bg-secondary")">
+                                @(player.IsConnected ? "Connecté" : "Déconnecté")
+                            </span>
+                        </li>
+                    }
+                </ul>
+            }
+            else
+            {
+                <p class="text-muted">Aucun joueur dans cette salle d'attente.</p>
+            }
+
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <AuthorizeView Roles="@EnqueteRoles.MaitreDuJeu">
+                    <Authorized>
+                        <button type="button"
+                                class="btn btn-success"
+                                disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected || !_currentLobby.CanStart || _currentLobby.Phase != GamePhase.Lobby)"
+                                @onclick="StartSessionAsync">
+                            Démarrer la partie
+                        </button>
+                    </Authorized>
+                    <NotAuthorized>
+                        <span class="text-muted me-2">
+                            En attente du lancement de la partie par le Maître du Jeu.
+                        </span>
+                    </NotAuthorized>
+                </AuthorizeView>
+
+                <button type="button"
+                        class="btn btn-outline-danger"
+                        disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected)"
+                        @onclick="LeaveSessionAsync">
+                    Quitter la partie
+                </button>
+            </div>
+
+            <AuthorizeView Roles="@EnqueteRoles.MaitreDuJeu">
+                <Authorized>
+                    @if (_currentLobby.Phase == GamePhase.Lobby && !_currentLobby.CanStart)
+                    {
+                        <div class="alert alert-warning mt-3 mb-0" role="status">
+                            Le nombre minimum de joueurs requis n'est pas encore atteint pour démarrer la partie.
+                        </div>
+                    }
+                </Authorized>
+            </AuthorizeView>
+        </div>
+    </div>
+}
+
+<div class="card mt-3">
+    <div class="card-header">Créer une partie</div>
+    <div class="card-body">
+        <AuthorizeView Roles="@EnqueteRoles.MaitreDuJeu">
+            <Authorized>
+                @if (_scenarios.Count == 0)
+                {
+                    <p class="text-muted mb-0">Aucun scénario disponible pour le moment.</p>
+                }
+                else
+                {
+                    <div class="mb-3">
+                        <label for="scenarioSelect" class="form-label">Scénario</label>
+                        <select id="scenarioSelect"
+                                class="form-select"
+                                @bind="_selectedScenarioId"
+                                disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected || _currentLobby is not null)">
+                            @foreach (var scenario in _scenarios)
+                            {
+                                <option value="@scenario.ScenarioId">
+                                    @scenario.Title (@scenario.MinPlayers-@scenario.MaxPlayers joueurs, @scenario.DurationMinutes min)
+                                </option>
+                            }
+                        </select>
+                    </div>
+
+                    @if (SelectedScenario is not null)
+                    {
+                        <div class="border rounded p-3 mb-3 bg-light">
+                            <div class="fw-semibold">@SelectedScenario.Title</div>
+                            <p class="mb-2 text-muted">@SelectedScenario.Description</p>
+                            <div class="d-flex flex-wrap gap-2 small">
+                                <span class="badge bg-secondary">
+                                    Joueurs : @SelectedScenario.MinPlayers - @SelectedScenario.MaxPlayers
+                                </span>
+                                <span class="badge bg-info text-dark">
+                                    Durée : @SelectedScenario.DurationMinutes min
+                                </span>
+                            </div>
+                        </div>
+                    }
+
+                    <button type="button"
+                            class="btn btn-primary"
+                            disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected || string.IsNullOrWhiteSpace(_selectedScenarioId) || _currentLobby is not null)"
+                            @onclick="CreateSessionAsync">
+                        Créer une partie
+                    </button>
+
+                    @if (_currentLobby is not null)
+                    {
+                        <p class="text-muted small mt-2 mb-0">
+                            Quittez votre partie actuelle pour pouvoir en créer une nouvelle.
+                        </p>
+                    }
+                }
+            </Authorized>
+            <NotAuthorized>
+                <div class="alert alert-secondary mb-0" role="note">
+                    Seul un <strong>Maître du Jeu</strong> peut créer une nouvelle partie. Vous pouvez rejoindre une partie existante ci-dessous.
+                </div>
+            </NotAuthorized>
+        </AuthorizeView>
+    </div>
+</div>
+
+<div class="card mt-3">
+    <div class="card-header d-flex align-items-center justify-content-between">
+        <span>Parties existantes</span>
+        <span class="badge bg-secondary">@_sessions.Count</span>
+    </div>
+    <div class="card-body">
+        @if (_sessions.Count == 0)
+        {
+            <p class="text-muted mb-0">Aucune partie disponible pour le moment.</p>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>SessionId</th>
+                            <th>Scénario</th>
+                            <th>Phase</th>
+                            <th>Joueurs</th>
+                            <th class="text-end">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var session in _sessions)
+                        {
+                            <tr>
+                                <td><code>@session.SessionId</code></td>
+                                <td>@GetScenarioTitle(session.ScenarioId, session.ScenarioTitle)</td>
+                                <td>
+                                    <span class="badge @GetPhaseBadgeClass(session.Phase)">@session.Phase</span>
+                                </td>
+                                <td>@session.PlayerCount / @session.MaxPlayers</td>
+                                <td class="text-end">
+                                    <button type="button"
+                                            class="btn btn-sm btn-primary"
+                                            disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected || session.Phase != GamePhase.Lobby || _currentLobby is not null)"
+                                            @onclick="() => JoinSessionAsync(session.SessionId)">
+                                        Rejoindre
+                                    </button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private bool _isBusy;
+    private bool _disposed;
+    private string? _localError;
+    private string? _statusNotification;
+    private string? _selectedScenarioId;
+    private IReadOnlyList<ScenarioSummaryDto> _scenarios = [];
+    private List<SessionSummaryDto> _sessions = [];
+    private SessionLobbyStateDto? _currentLobby;
+
+    private string? CurrentError => !string.IsNullOrWhiteSpace(_localError) ? _localError : HubClient.LastError;
+
+    private ScenarioSummaryDto? SelectedScenario =>
+        _scenarios.FirstOrDefault(s => string.Equals(s.ScenarioId, _selectedScenarioId, StringComparison.Ordinal));
+
+    protected override async Task OnInitializedAsync()
+    {
+        HubClient.StatusChanged += OnHubStatusChanged;
+        HubClient.LobbyStateReceived += OnLobbyStateReceived;
+        HubClient.PhaseChangedReceived += OnPhaseChangedReceived;
+        HubClient.SnapshotReceived += OnSnapshotReceived;
+        HubClient.SessionErrorReceived += OnSessionErrorReceived;
+
+        await ReconnectAndRefreshAsync();
+    }
+
+    private async Task ReconnectAndRefreshAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        _localError = null;
+
+        try
+        {
+            if (HubClient.Status == HubConnectionStatus.Disconnected)
+            {
+                await HubClient.ConnectAsync();
+            }
+
+            if (HubClient.Status == HubConnectionStatus.Connected)
+            {
+                await LoadLobbyDataCoreAsync();
+            }
+        }
+        catch (Exception)
+        {
+            _localError = HubClient.LastError ?? "Impossible de se connecter au serveur de jeu.";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        _localError = null;
+
+        try
+        {
+            await LoadLobbyDataCoreAsync();
+        }
+        catch (Exception)
+        {
+            _localError = HubClient.LastError ?? "Impossible d'actualiser la liste des parties.";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task LoadLobbyDataCoreAsync()
+    {
+        var scenarios = await HubClient.ListScenariosAsync();
+        var sessions = await HubClient.ListSessionsAsync();
+
+        if (_disposed)
+        {
+            return;
+        }
+
+        _scenarios = scenarios;
+        _sessions = sessions.ToList();
+
+        if (string.IsNullOrWhiteSpace(_selectedScenarioId) ||
+            !_scenarios.Any(s => string.Equals(s.ScenarioId, _selectedScenarioId, StringComparison.Ordinal)))
+        {
+            _selectedScenarioId = _scenarios.FirstOrDefault()?.ScenarioId;
+        }
+    }
+
+    private async Task CreateSessionAsync()
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(_selectedScenarioId))
+        {
+            return;
+        }
+
+        _isBusy = true;
+        _localError = null;
+        _statusNotification = null;
+
+        try
+        {
+            var created = await HubClient.CreateSessionAsync(_selectedScenarioId);
+            if (_disposed)
+            {
+                return;
+            }
+
+            _currentLobby = created;
+            _statusNotification = $"Partie {created.SessionId} créée.";
+            _sessions = (await HubClient.ListSessionsAsync()).ToList();
+        }
+        catch (Exception)
+        {
+            _localError = HubClient.LastError ?? "Impossible de créer la partie.";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task JoinSessionAsync(string sessionId)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        _isBusy = true;
+        _localError = null;
+        _statusNotification = null;
+
+        try
+        {
+            var joined = await HubClient.JoinSessionAsync(sessionId);
+            if (_disposed)
+            {
+                return;
+            }
+
+            _currentLobby = joined;
+            _statusNotification = $"Vous avez rejoint la partie {joined.SessionId}.";
+            UpdateSessionSummaryFromLobby(joined);
+        }
+        catch (Exception)
+        {
+            _localError = HubClient.LastError ?? "Impossible de rejoindre la partie.";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task LeaveSessionAsync()
+    {
+        if (_disposed || _currentLobby is null)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        _localError = null;
+        _statusNotification = null;
+
+        var sessionId = _currentLobby.SessionId;
+        try
+        {
+            await HubClient.LeaveSessionAsync(sessionId);
+            if (_disposed)
+            {
+                return;
+            }
+
+            _currentLobby = null;
+            _statusNotification = $"Vous avez quitté la partie {sessionId}.";
+            _sessions = (await HubClient.ListSessionsAsync()).ToList();
+        }
+        catch (Exception)
+        {
+            _localError = HubClient.LastError ?? "Impossible de quitter la partie.";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task StartSessionAsync()
+    {
+        if (_disposed || _currentLobby is null)
+        {
+            return;
+        }
+
+        _isBusy = true;
+        _localError = null;
+        _statusNotification = null;
+
+        try
+        {
+            await HubClient.StartSessionAsync(_currentLobby.SessionId);
+            if (_disposed)
+            {
+                return;
+            }
+
+            _statusNotification = $"Démarrage de la partie {_currentLobby.SessionId} demandé.";
+        }
+        catch (Exception)
+        {
+            _localError = HubClient.LastError ?? "Impossible de démarrer la partie.";
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private void OnHubStatusChanged(HubConnectionStatus status)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private void OnLobbyStateReceived(SessionLobbyStateDto lobbyState)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_currentLobby is null || string.Equals(_currentLobby.SessionId, lobbyState.SessionId, StringComparison.Ordinal))
+            {
+                _currentLobby = lobbyState;
+            }
+
+            UpdateSessionSummaryFromLobby(lobbyState);
+            StateHasChanged();
+        });
+    }
+
+    private void OnPhaseChangedReceived(string sessionId, GamePhase newPhase)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_currentLobby is not null && string.Equals(_currentLobby.SessionId, sessionId, StringComparison.Ordinal))
+            {
+                _currentLobby = _currentLobby with { Phase = newPhase };
+            }
+
+            UpdateSessionPhase(sessionId, newPhase);
+            _statusNotification = $"Session {sessionId} : passage à la phase {newPhase}.";
+            StateHasChanged();
+        });
+    }
+
+    private void OnSnapshotReceived(GameSnapshotDto snapshot)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_currentLobby is not null && string.Equals(_currentLobby.SessionId, snapshot.SessionId, StringComparison.Ordinal))
+            {
+                _currentLobby = _currentLobby with
+                {
+                    Phase = snapshot.Phase,
+                    Players = snapshot.Players
+                };
+            }
+
+            UpdateSessionPhase(snapshot.SessionId, snapshot.Phase);
+            _statusNotification = $"Session {snapshot.SessionId} : snapshot reçu (phase {snapshot.Phase}).";
+            StateHasChanged();
+        });
+    }
+
+    private void OnSessionErrorReceived(string sessionId, string message)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _localError = $"Session {sessionId} : {message}";
+            StateHasChanged();
+        });
+    }
+
+    private void UpdateSessionSummaryFromLobby(SessionLobbyStateDto lobbyState)
+    {
+        var index = _sessions.FindIndex(s => string.Equals(s.SessionId, lobbyState.SessionId, StringComparison.Ordinal));
+        if (index < 0)
+        {
+            return;
+        }
+
+        var existing = _sessions[index];
+        _sessions[index] = existing with
+        {
+            Phase = lobbyState.Phase,
+            PlayerCount = lobbyState.Players.Count,
+            ScenarioTitle = lobbyState.ScenarioTitle ?? existing.ScenarioTitle
+        };
+    }
+
+    private void UpdateSessionPhase(string sessionId, GamePhase newPhase)
+    {
+        var index = _sessions.FindIndex(s => string.Equals(s.SessionId, sessionId, StringComparison.Ordinal));
+        if (index < 0)
+        {
+            return;
+        }
+
+        _sessions[index] = _sessions[index] with { Phase = newPhase };
+    }
+
+    private string GetScenarioTitle(string scenarioId, string? scenarioTitle)
+    {
+        if (!string.IsNullOrWhiteSpace(scenarioTitle))
+        {
+            return scenarioTitle;
+        }
+
+        var matching = _scenarios.FirstOrDefault(s => string.Equals(s.ScenarioId, scenarioId, StringComparison.Ordinal));
+        return matching?.Title ?? scenarioId;
+    }
+
+    private static string GetStatusBadgeClass(HubConnectionStatus status) => status switch
+    {
+        HubConnectionStatus.Connected => "bg-success",
+        HubConnectionStatus.Connecting => "bg-warning text-dark",
+        HubConnectionStatus.Reconnecting => "bg-warning text-dark",
+        HubConnectionStatus.Disconnected => "bg-secondary",
+        _ => "bg-secondary"
+    };
+
+    private static string GetPhaseBadgeClass(GamePhase phase) => phase switch
+    {
+        GamePhase.Lobby => "bg-primary",
+        GamePhase.Briefing => "bg-info text-dark",
+        GamePhase.Enquete => "bg-warning text-dark",
+        GamePhase.Deliberation => "bg-danger",
+        GamePhase.Terminee => "bg-secondary",
+        _ => "bg-secondary"
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        HubClient.StatusChanged -= OnHubStatusChanged;
+        HubClient.LobbyStateReceived -= OnLobbyStateReceived;
+        HubClient.PhaseChangedReceived -= OnPhaseChangedReceived;
+        HubClient.SnapshotReceived -= OnSnapshotReceived;
+        HubClient.SessionErrorReceived -= OnSessionErrorReceived;
+    }
+}
