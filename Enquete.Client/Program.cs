@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using Enquete.Client;
 using Enquete.Client.Auth;
+using Enquete.Client.Services;
 
 var builder = WebAssemblyHostBuilder.CreateDefault(args);
 builder.RootComponents.Add<App>("#app");
@@ -22,5 +23,7 @@ builder.Services.AddOidcAuthentication(options =>
     options.UserOptions.RoleClaim = ClaimTypes.Role;
 })
 .AddAccountClaimsPrincipalFactory<KeycloakAccountClaimsPrincipalFactory>();
+
+builder.Services.AddScoped<EnqueteHubClient>();
 
 await builder.Build().RunAsync();

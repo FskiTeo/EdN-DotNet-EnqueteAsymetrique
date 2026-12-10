@@ -1,0 +1,215 @@
+@page "/diagnostic"
+@attribute [Authorize]
+@implements IDisposable
+@using System.Diagnostics
+@inject EnqueteHubClient HubClient
+
+<PageTitle>Diagnostic SignalR - Enquête Asymétrique</PageTitle>
+
+<h1>Diagnostic SignalR</h1>
+
+<div class="card mt-3">
+    <div class="card-header d-flex align-items-center justify-content-between">
+        <span>État de la connexion au Hub</span>
+        <span class="badge @GetStatusBadgeClass(HubClient.Status)">@HubClient.Status</span>
+    </div>
+    <div class="card-body">
+        <div class="d-flex flex-wrap gap-2">
+            <button type="button"
+                    class="btn btn-primary"
+                    disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Disconnected)"
+                    @onclick="ConnectAsync">
+                Connecter au Hub
+            </button>
+
+            <button type="button"
+                    class="btn btn-success"
+                    disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected)"
+                    @onclick="SendPingAsync">
+                Envoyer Ping authentifié
+            </button>
+
+            <button type="button"
+                    class="btn btn-outline-secondary"
+                    disabled="@(_isBusy || HubClient.Status == HubConnectionStatus.Disconnected)"
+                    @onclick="DisconnectAsync">
+                Déconnecter
+            </button>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(CurrentError))
+        {
+            <div class="alert alert-danger mt-3 mb-0" role="alert">
+                <strong>Erreur :</strong> @CurrentError
+            </div>
+        }
+    </div>
+</div>
+
+@if (_pingResponse is not null)
+{
+    <div class="card mt-3">
+        <div class="card-header d-flex align-items-center justify-content-between">
+            <span>Réponse du Ping authentifié</span>
+            @if (_lastLatencyMs is not null)
+            {
+                <span class="badge bg-info text-dark">Latence : @($"{_lastLatencyMs.Value:F1}") ms</span>
+            }
+        </div>
+        <div class="card-body">
+            <dl class="row mb-0">
+                <dt class="col-sm-3">UserId</dt>
+                <dd class="col-sm-9"><code>@_pingResponse.UserId</code></dd>
+
+                <dt class="col-sm-3">UserName</dt>
+                <dd class="col-sm-9">@_pingResponse.UserName</dd>
+
+                <dt class="col-sm-3">Roles</dt>
+                <dd class="col-sm-9">
+                    @if (_pingResponse.Roles.Count > 0)
+                    {
+                        @foreach (var role in _pingResponse.Roles)
+                        {
+                            <span class="badge bg-primary me-1">@role</span>
+                        }
+                    }
+                    else
+                    {
+                        <span class="text-muted">Aucun rôle</span>
+                    }
+                </dd>
+
+                <dt class="col-sm-3">HabilitationLevel</dt>
+                <dd class="col-sm-9">
+                    <span class="badge bg-secondary">@_pingResponse.HabilitationLevel</span>
+                </dd>
+
+                <dt class="col-sm-3">Groups</dt>
+                <dd class="col-sm-9">
+                    @if (_pingResponse.Groups.Count > 0)
+                    {
+                        @foreach (var group in _pingResponse.Groups)
+                        {
+                            <span class="badge bg-dark me-1">@group</span>
+                        }
+                    }
+                    else
+                    {
+                        <span class="text-muted">Aucun groupe SignalR</span>
+                    }
+                </dd>
+
+                <dt class="col-sm-3">ServerTimestampUtc</dt>
+                <dd class="col-sm-9">@_pingResponse.ServerTimestampUtc.ToString("O")</dd>
+
+                <dt class="col-sm-3">Latence aller-retour</dt>
+                <dd class="col-sm-9">@($"{_lastLatencyMs ?? 0:F1} ms")</dd>
+            </dl>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _isBusy;
+    private bool _disposed;
+    private string? _localError;
+    private PingResponse? _pingResponse;
+    private double? _lastLatencyMs;
+
+    private string? CurrentError => !string.IsNullOrWhiteSpace(_localError) ? _localError : HubClient.LastError;
+
+    protected override void OnInitialized()
+    {
+        HubClient.StatusChanged += OnHubStatusChanged;
+    }
+
+    private async Task ConnectAsync()
+    {
+        _isBusy = true;
+        _localError = null;
+
+        try
+        {
+            await HubClient.ConnectAsync();
+        }
+        catch (Exception ex)
+        {
+            _localError = HubClient.LastError ?? ex.Message;
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task SendPingAsync()
+    {
+        _isBusy = true;
+        _localError = null;
+
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            _pingResponse = await HubClient.PingAsync();
+            stopwatch.Stop();
+            _lastLatencyMs = stopwatch.Elapsed.TotalMilliseconds;
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            _pingResponse = null;
+            _lastLatencyMs = null;
+            _localError = HubClient.LastError ?? ex.Message;
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private async Task DisconnectAsync()
+    {
+        _isBusy = true;
+        _localError = null;
+
+        try
+        {
+            await HubClient.DisconnectAsync();
+            _pingResponse = null;
+            _lastLatencyMs = null;
+        }
+        catch (Exception ex)
+        {
+            _localError = HubClient.LastError ?? ex.Message;
+        }
+        finally
+        {
+            _isBusy = false;
+        }
+    }
+
+    private void OnHubStatusChanged(HubConnectionStatus status)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private static string GetStatusBadgeClass(HubConnectionStatus status) => status switch
+    {
+        HubConnectionStatus.Connected => "bg-success",
+        HubConnectionStatus.Connecting => "bg-warning text-dark",
+        HubConnectionStatus.Reconnecting => "bg-warning text-dark",
+        HubConnectionStatus.Disconnected => "bg-secondary",
+        _ => "bg-secondary"
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        HubClient.StatusChanged -= OnHubStatusChanged;
+    }
+}
