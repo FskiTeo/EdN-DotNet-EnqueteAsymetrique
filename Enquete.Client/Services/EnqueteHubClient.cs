@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Enquete.Shared.Constants;
 using Enquete.Shared.Contracts;
 using Enquete.Shared.Dtos;
+using Enquete.Shared.Enums;
 using Microsoft.AspNetCore.Components.WebAssembly.Authentication;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -19,6 +20,7 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
     private readonly Uri _hubUri;
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private readonly Lock _stateLock = new();
+    private readonly List<IDisposable> _hubSubscriptions = [];
 
     private HubConnection? _hubConnection;
     private HubConnectionStatus _status = HubConnectionStatus.Disconnected;
@@ -59,6 +61,14 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
     }
 
     public event Action<HubConnectionStatus>? StatusChanged;
+
+    public event Action<SessionLobbyStateDto>? LobbyStateReceived;
+
+    public event Action<string, GamePhase>? PhaseChangedReceived;
+
+    public event Action<GameSnapshotDto>? SnapshotReceived;
+
+    public event Action<string, string>? SessionErrorReceived;
 
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
@@ -173,6 +183,82 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
         }
     }
 
+    public Task<IReadOnlyList<ScenarioSummaryDto>> ListScenariosAsync(CancellationToken cancellationToken = default)
+    {
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<IReadOnlyList<ScenarioSummaryDto>>(
+                nameof(IEnqueteHub.ListScenariosAsync),
+                cancellationToken),
+            nameof(IEnqueteHub.ListScenariosAsync),
+            cancellationToken);
+    }
+
+    public Task<IReadOnlyList<SessionSummaryDto>> ListSessionsAsync(CancellationToken cancellationToken = default)
+    {
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<IReadOnlyList<SessionSummaryDto>>(
+                nameof(IEnqueteHub.ListSessionsAsync),
+                cancellationToken),
+            nameof(IEnqueteHub.ListSessionsAsync),
+            cancellationToken);
+    }
+
+    public Task<SessionLobbyStateDto> CreateSessionAsync(string scenarioId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scenarioId);
+        var normalizedScenarioId = scenarioId.Trim();
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<SessionLobbyStateDto>(
+                nameof(IEnqueteHub.CreateSessionAsync),
+                new CreateSessionRequest(normalizedScenarioId),
+                cancellationToken),
+            nameof(IEnqueteHub.CreateSessionAsync),
+            cancellationToken);
+    }
+
+    public Task<SessionLobbyStateDto> JoinSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var normalizedSessionId = sessionId.Trim();
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<SessionLobbyStateDto>(
+                nameof(IEnqueteHub.JoinSessionAsync),
+                normalizedSessionId,
+                cancellationToken),
+            nameof(IEnqueteHub.JoinSessionAsync),
+            cancellationToken);
+    }
+
+    public Task LeaveSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var normalizedSessionId = sessionId.Trim();
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync(
+                nameof(IEnqueteHub.LeaveSessionAsync),
+                normalizedSessionId,
+                cancellationToken),
+            nameof(IEnqueteHub.LeaveSessionAsync),
+            cancellationToken);
+    }
+
+    public Task StartSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var normalizedSessionId = sessionId.Trim();
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync(
+                nameof(IEnqueteHub.StartSessionAsync),
+                normalizedSessionId,
+                cancellationToken),
+            nameof(IEnqueteHub.StartSessionAsync),
+            cancellationToken);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -183,6 +269,8 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
         await _connectionLock.WaitAsync();
         try
         {
+            DisposeHubSubscriptions();
+
             if (_hubConnection is not null)
             {
                 _hubConnection.Reconnecting -= OnReconnectingAsync;
@@ -204,6 +292,8 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
 
     private HubConnection CreateHubConnection()
     {
+        DisposeHubSubscriptions();
+
         var connection = new HubConnectionBuilder()
             .WithUrl(_hubUri, options =>
             {
@@ -216,7 +306,134 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
         connection.Reconnected += OnReconnectedAsync;
         connection.Closed += OnClosedAsync;
 
+        _hubSubscriptions.Add(connection.On<SessionLobbyStateDto>(
+            nameof(IEnqueteClient.ReceiveLobbyState),
+            lobbyState =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    LobbyStateReceived?.Invoke(lobbyState);
+                }
+            }));
+
+        _hubSubscriptions.Add(connection.On<string, GamePhase>(
+            nameof(IEnqueteClient.ReceivePhaseChanged),
+            (sessionId, newPhase) =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    PhaseChangedReceived?.Invoke(sessionId, newPhase);
+                }
+            }));
+
+        _hubSubscriptions.Add(connection.On<GameSnapshotDto>(
+            nameof(IEnqueteClient.ReceiveSnapshot),
+            snapshot =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    SnapshotReceived?.Invoke(snapshot);
+                }
+            }));
+
+        _hubSubscriptions.Add(connection.On<string, string>(
+            nameof(IEnqueteClient.ReceiveSessionError),
+            (sessionId, message) =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    SessionErrorReceived?.Invoke(sessionId, SanitizeMessage(message));
+                }
+            }));
+
         return connection;
+    }
+
+    private void DisposeHubSubscriptions()
+    {
+        foreach (var subscription in _hubSubscriptions)
+        {
+            subscription.Dispose();
+        }
+
+        _hubSubscriptions.Clear();
+    }
+
+    private HubConnection EnsureConnected()
+    {
+        var connection = Volatile.Read(ref _hubConnection);
+        if (connection is null || connection.State != HubConnectionState.Connected)
+        {
+            const string notConnectedError = "La connexion SignalR n'est pas établie.";
+            UpdateState(Status, error: notConnectedError);
+            throw new InvalidOperationException(notConnectedError);
+        }
+
+        return connection;
+    }
+
+    private async Task<TResult> InvokeHubAsync<TResult>(
+        Func<HubConnection, Task<TResult>> invocation,
+        string operationName,
+        CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var connection = EnsureConnected();
+
+        try
+        {
+            var result = await invocation(connection);
+            ClearError();
+            return result;
+        }
+        catch (Exception ex)
+        {
+            RecordOperationError(operationName, ex);
+            throw;
+        }
+    }
+
+    private async Task InvokeHubAsync(
+        Func<HubConnection, Task> invocation,
+        string operationName,
+        CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var connection = EnsureConnected();
+
+        try
+        {
+            await invocation(connection);
+            ClearError();
+        }
+        catch (Exception ex)
+        {
+            RecordOperationError(operationName, ex);
+            throw;
+        }
+    }
+
+    private void ClearError()
+    {
+        lock (_stateLock)
+        {
+            _lastError = null;
+        }
+    }
+
+    private void RecordOperationError(string operationName, Exception ex)
+    {
+        var error = FormatErrorMessage(ex);
+        lock (_stateLock)
+        {
+            _lastError = error;
+        }
+
+        _logger.LogWarning("Échec de l'opération SignalR {OperationName} : {Error}", operationName, error);
     }
 
     private async Task<string?> RequestAccessTokenAsync()
