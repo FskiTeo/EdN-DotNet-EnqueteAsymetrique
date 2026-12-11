@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Security.Claims;
 using Enquete.Server.Auth;
+using Enquete.Server.Game;
 using Enquete.Server.Hubs;
 using Enquete.Shared.Constants;
 using Enquete.Shared.Dtos;
@@ -208,16 +209,51 @@ public sealed class EnqueteHubTests
     }
 
     [Fact]
-    public async Task OnDisconnectedAsync_WithAndWithoutException_CompletesCleanly()
+    public void ResolveSessionGroups_ReturnsDeterministicSessionRoleAndHabilitationGroups()
+    {
+        var groups = HubGroupResolver.ResolveSessionGroups(
+            "sess-42",
+            GameRole.AgentDouble,
+            HabilitationLevel.Secret);
+
+        Assert.Equal(
+            [
+                "session:sess-42",
+                "session:sess-42:role:agent_double",
+                "session:sess-42:hab:0",
+                "session:sess-42:hab:1",
+                "session:sess-42:hab:2"
+            ],
+            groups);
+        Assert.DoesNotContain("session:sess-42:hab:3", groups);
+        Assert.DoesNotContain("session:sess-42:role:enqueteur", groups);
+    }
+
+    [Fact]
+    public void ResolveSessionGroups_InvalidInputs_ThrowsExpectedExceptions()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            HubGroupResolver.ResolveSessionGroups(" ", GameRole.Enqueteur, HabilitationLevel.Public));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            HubGroupResolver.ResolveSessionGroups("sess-1", (GameRole)99, HabilitationLevel.Public));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            HubGroupResolver.ResolveSessionGroups("sess-1", GameRole.Enqueteur, (HabilitationLevel)99));
+    }
+
+    [Fact]
+    public async Task OnDisconnectedAsync_WithAndWithoutException_DelegatesToEngineAndCompletesCleanly()
     {
         var user = CreatePrincipal(userId: "user-1", roles: [EnqueteRoles.Enqueteur], habilitation: "0");
         var context = new FakeHubCallerContext("conn-1", user);
         var groups = new FakeGroupManager();
+        var engine = new FakeGameEngine();
 
-        using var hub = CreateHub(context, groups);
+        using var hub = CreateHub(context, groups, gameEngine: engine);
 
         await hub.OnDisconnectedAsync(null);
         await hub.OnDisconnectedAsync(new InvalidOperationException("transport fermé"));
+
+        Assert.Equal(["conn-1", "conn-1"], engine.DisconnectedConnectionIds);
     }
 
     [Fact]
@@ -305,10 +341,98 @@ public sealed class EnqueteHubTests
     }
 
     [Fact]
-    public async Task Milestone2Methods_ThrowHubException()
+    public async Task SessionLifecycleMethods_DelegateToGameEngineAndManageSessionGroups()
     {
-        var user = CreatePrincipal(userId: "user-1", roles: [EnqueteRoles.Enqueteur], habilitation: "1");
-        using var hub = CreateHub(new FakeHubCallerContext("conn-m2", user), new FakeGroupManager());
+        var user = CreatePrincipal(userId: "mj-1", roles: [EnqueteRoles.MaitreDuJeu], habilitation: "3");
+        using var cts = new CancellationTokenSource();
+        var context = new FakeHubCallerContext("conn-mj", user, cts.Token);
+        var groups = new FakeGroupManager();
+        var engine = new FakeGameEngine();
+
+        using var hub = CreateHub(context, groups, gameEngine: engine);
+
+        var createdLobby = await hub.CreateSessionAsync(new CreateSessionRequest("operation-verre-brise"));
+        var joinedLobby = await hub.JoinSessionAsync("sess-1");
+        await hub.LeaveSessionAsync("sess-1");
+
+        Assert.Equal("sess-created", createdLobby.SessionId);
+        Assert.Equal("sess-joined", joinedLobby.SessionId);
+        Assert.Contains("CreateSessionAsync", engine.Invocations);
+        Assert.Contains("JoinSessionAsync", engine.Invocations);
+        Assert.Contains("LeaveSessionAsync", engine.Invocations);
+        Assert.Same(user, engine.LastCaller);
+        Assert.Equal("conn-mj", engine.LastConnectionId);
+
+        Assert.Equal(
+            [
+                ("conn-mj", "session:sess-created", cts.Token),
+                ("conn-mj", "session:sess-created:role:maitre_du_jeu", cts.Token),
+                ("conn-mj", "session:sess-joined", cts.Token),
+                ("conn-mj", "session:sess-joined:role:enqueteur", cts.Token)
+            ],
+            groups.Added);
+
+        Assert.Equal(
+            [
+                ("conn-mj", "session:sess-1", cts.Token),
+                ("conn-mj", "session:sess-1:role:enqueteur", cts.Token)
+            ],
+            groups.Removed);
+    }
+
+    [Fact]
+    public async Task GameCommands_DelegateToGameEngineWithAuthenticatedCaller()
+    {
+        var user = CreatePrincipal(userId: "enq-1", roles: [EnqueteRoles.Enqueteur], habilitation: "2");
+        var context = new FakeHubCallerContext("conn-enq", user);
+        var groups = new FakeGroupManager();
+        var engine = new FakeGameEngine();
+
+        using var hub = CreateHub(context, groups, gameEngine: engine);
+
+        var scenarios = await hub.ListScenariosAsync();
+        var sessions = await hub.ListSessionsAsync();
+        await hub.StartSessionAsync("sess-1");
+        var snapshot = await hub.RequestSnapshotAsync("sess-1");
+        var debriefing = await hub.RequestDebriefingAsync("sess-1");
+        var inspectResult = await hub.InspecterAsync(new InspectRequest("sess-1", "target-1"));
+        var transmitResult = await hub.TransmettreIndiceAsync(new TransmitClueRequest("sess-1", "clue-1", "user-2"));
+        var accuseResult = await hub.AccuserAsync(new AccuseRequest("sess-1", "suspect-1"));
+        var sabotageResult = await hub.SaboterAsync(new SabotageRequest("sess-1", "target-1"));
+
+        Assert.Single(scenarios);
+        Assert.Single(sessions);
+        Assert.Equal("sess-1", snapshot.SessionId);
+        Assert.NotNull(debriefing);
+        Assert.True(inspectResult.Success);
+        Assert.True(transmitResult.Success);
+        Assert.True(accuseResult.Success);
+        Assert.True(sabotageResult.Success);
+
+        Assert.Equal(
+            [
+                "ListScenarios",
+                "ListSessions",
+                "StartSessionAsync",
+                "BuildSnapshot",
+                "BuildDebriefing",
+                "InspecterAsync",
+                "TransmettreIndiceAsync",
+                "AccuserAsync",
+                "SaboterAsync"
+            ],
+            engine.Invocations);
+    }
+
+    [Fact]
+    public async Task GameCommands_UnauthenticatedCaller_ThrowHubExceptionWithoutInvokingEngine()
+    {
+        var unauthenticated = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "user-1")
+        ]));
+        var engine = new FakeGameEngine();
+        using var hub = CreateHub(new FakeHubCallerContext("conn-unauth", unauthenticated), new FakeGroupManager(), gameEngine: engine);
 
         Func<Task>[] calls =
         [
@@ -329,16 +453,20 @@ public sealed class EnqueteHubTests
         foreach (var call in calls)
         {
             var ex = await Assert.ThrowsAsync<HubException>(call);
-            Assert.Equal("Fonctionnalité non disponible dans ce jalon.", ex.Message);
+            Assert.Equal("Identité utilisateur invalide.", ex.Message);
         }
+
+        Assert.Empty(engine.Invocations);
     }
 
     private static EnqueteHub CreateHub(
         FakeHubCallerContext context,
         FakeGroupManager groups,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IGameEngine? gameEngine = null)
     {
         var hub = new EnqueteHub(
+            gameEngine ?? new FakeGameEngine(),
             timeProvider ?? new FixedTimeProvider(DateTimeOffset.UnixEpoch),
             NullLogger<EnqueteHub>.Instance)
         {
@@ -390,6 +518,8 @@ public sealed class EnqueteHubTests
     {
         public List<(string ConnectionId, string GroupName, CancellationToken CancellationToken)> Added { get; } = [];
 
+        public List<(string ConnectionId, string GroupName, CancellationToken CancellationToken)> Removed { get; } = [];
+
         public Task AddToGroupAsync(
             string connectionId,
             string groupName,
@@ -402,8 +532,11 @@ public sealed class EnqueteHubTests
         public Task RemoveFromGroupAsync(
             string connectionId,
             string groupName,
-            CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
+            CancellationToken cancellationToken = default)
+        {
+            Removed.Add((connectionId, groupName, cancellationToken));
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FakeHubCallerContext(
@@ -426,5 +559,160 @@ public sealed class EnqueteHubTests
         public override CancellationToken ConnectionAborted => connectionAborted;
 
         public override void Abort() => Aborted = true;
+    }
+
+    private sealed class FakeGameEngine : IGameEngine
+    {
+        public List<string> Invocations { get; } = [];
+
+        public List<string> DisconnectedConnectionIds { get; } = [];
+
+        public ClaimsPrincipal? LastCaller { get; private set; }
+
+        public string? LastConnectionId { get; private set; }
+
+        public IReadOnlyList<ScenarioSummaryDto> ListScenarios()
+        {
+            Invocations.Add(nameof(ListScenarios));
+            return [new ScenarioSummaryDto("scen-1", "Scénario 1", "Description", 3, 4, 10)];
+        }
+
+        public IReadOnlyList<SessionSummaryDto> ListSessions()
+        {
+            Invocations.Add(nameof(ListSessions));
+            return [new SessionSummaryDto("sess-1", "scen-1", GamePhase.Lobby, 1, 4, DateTimeOffset.UnixEpoch)];
+        }
+
+        public Task<SessionJoinResult> CreateSessionAsync(
+            ClaimsPrincipal caller,
+            string connectionId,
+            CreateSessionRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(CreateSessionAsync));
+            LastCaller = caller;
+            LastConnectionId = connectionId;
+            return Task.FromResult(new SessionJoinResult(
+                new SessionLobbyStateDto("sess-created", request.ScenarioId, GamePhase.Lobby, [], false),
+                ["session:sess-created", "session:sess-created:role:maitre_du_jeu"]));
+        }
+
+        public Task<SessionJoinResult> JoinSessionAsync(
+            ClaimsPrincipal caller,
+            string connectionId,
+            string sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(JoinSessionAsync));
+            LastCaller = caller;
+            LastConnectionId = connectionId;
+            return Task.FromResult(new SessionJoinResult(
+                new SessionLobbyStateDto("sess-joined", "scen-1", GamePhase.Lobby, [], false),
+                ["session:sess-joined", "session:sess-joined:role:enqueteur"]));
+        }
+
+        public Task<IReadOnlyList<string>> LeaveSessionAsync(
+            ClaimsPrincipal caller,
+            string connectionId,
+            string sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(LeaveSessionAsync));
+            LastCaller = caller;
+            LastConnectionId = connectionId;
+            return Task.FromResult<IReadOnlyList<string>>(
+                [$"session:{sessionId}", $"session:{sessionId}:role:enqueteur"]);
+        }
+
+        public Task HandleDisconnectAsync(
+            string connectionId,
+            CancellationToken cancellationToken = default)
+        {
+            DisconnectedConnectionIds.Add(connectionId);
+            return Task.CompletedTask;
+        }
+
+        public Task StartSessionAsync(
+            ClaimsPrincipal caller,
+            string sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(StartSessionAsync));
+            LastCaller = caller;
+            return Task.CompletedTask;
+        }
+
+        public GameSnapshotDto BuildSnapshot(ClaimsPrincipal caller, string sessionId)
+        {
+            Invocations.Add(nameof(BuildSnapshot));
+            LastCaller = caller;
+            return new GameSnapshotDto(
+                sessionId,
+                "scen-1",
+                GamePhase.Enquete,
+                300,
+                new PlayerProfileDto("enq-1", "Alice", GameRole.Enqueteur, HabilitationLevel.Secret, [ActionType.Inspecter]),
+                [],
+                [],
+                [],
+                [],
+                [],
+                GameOutcome.EnCours);
+        }
+
+        public DebriefingDto BuildDebriefing(ClaimsPrincipal caller, string sessionId)
+        {
+            Invocations.Add(nameof(BuildDebriefing));
+            LastCaller = caller;
+            return new DebriefingDto(
+                sessionId,
+                "scen-1",
+                GameOutcome.VictoireEnqueteurs,
+                "Résumé",
+                [],
+                [],
+                [],
+                DateTimeOffset.UnixEpoch);
+        }
+
+        public Task<ActionResultDto> InspecterAsync(
+            ClaimsPrincipal caller,
+            InspectRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(InspecterAsync));
+            LastCaller = caller;
+            return Task.FromResult(new ActionResultDto(true, "Inspecté"));
+        }
+
+        public Task<ActionResultDto> TransmettreIndiceAsync(
+            ClaimsPrincipal caller,
+            TransmitClueRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(TransmettreIndiceAsync));
+            LastCaller = caller;
+            return Task.FromResult(new ActionResultDto(true, "Transmis"));
+        }
+
+        public Task<ActionResultDto> AccuserAsync(
+            ClaimsPrincipal caller,
+            AccuseRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(AccuserAsync));
+            LastCaller = caller;
+            return Task.FromResult(new ActionResultDto(true, "Accusé"));
+        }
+
+        public Task<ActionResultDto> SaboterAsync(
+            ClaimsPrincipal caller,
+            SabotageRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(SaboterAsync));
+            LastCaller = caller;
+            return Task.FromResult(new ActionResultDto(true, "Saboté"));
+        }
     }
 }

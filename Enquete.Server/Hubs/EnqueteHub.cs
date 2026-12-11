@@ -1,4 +1,6 @@
+using System.Security.Claims;
 using Enquete.Server.Auth;
+using Enquete.Server.Game;
 using Enquete.Shared.Contracts;
 using Enquete.Shared.Dtos;
 using Enquete.Shared.Enums;
@@ -11,11 +13,13 @@ namespace Enquete.Server.Hubs;
 /// Hub SignalR principal du jeu d'enquête asymétrique avec cloisonnement par groupes serveur.
 /// </summary>
 [Authorize]
-public sealed class EnqueteHub(TimeProvider timeProvider, ILogger<EnqueteHub> logger)
+public sealed class EnqueteHub(
+    IGameEngine gameEngine,
+    TimeProvider timeProvider,
+    ILogger<EnqueteHub> logger)
     : Hub<IEnqueteClient>, IEnqueteHub
 {
-    private const string NotAvailableInMilestoneMessage = "Fonctionnalité non disponible dans ce jalon.";
-
+    private readonly IGameEngine _gameEngine = gameEngine ?? throw new ArgumentNullException(nameof(gameEngine));
     private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     private readonly ILogger<EnqueteHub> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
@@ -53,6 +57,8 @@ public sealed class EnqueteHub(TimeProvider timeProvider, ILogger<EnqueteHub> lo
     {
         var userId = Context.User?.GetUserId() ?? "inconnu";
 
+        await _gameEngine.HandleDisconnectAsync(Context.ConnectionId);
+
         if (exception is null)
         {
             _logger.LogInformation(
@@ -74,13 +80,8 @@ public sealed class EnqueteHub(TimeProvider timeProvider, ILogger<EnqueteHub> lo
 
     public Task<PingResponse> PingAsync()
     {
-        var user = Context.User;
-        var userId = user?.GetUserId();
-
-        if (user?.Identity?.IsAuthenticated != true || string.IsNullOrWhiteSpace(userId))
-        {
-            throw new HubException("Identité utilisateur invalide.");
-        }
+        var user = RequireAuthenticatedUser();
+        var userId = user.GetUserId()!;
 
         var userName = user.GetUserName() ?? userId;
         var roles = user.GetGameRoles()
@@ -99,39 +100,124 @@ public sealed class EnqueteHub(TimeProvider timeProvider, ILogger<EnqueteHub> lo
             _timeProvider.GetUtcNow()));
     }
 
-    public Task<SessionLobbyStateDto> CreateSessionAsync(CreateSessionRequest request) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public async Task<SessionLobbyStateDto> CreateSessionAsync(CreateSessionRequest request)
+    {
+        var user = RequireAuthenticatedUser();
+        var result = await _gameEngine.CreateSessionAsync(
+            user,
+            Context.ConnectionId,
+            request,
+            Context.ConnectionAborted);
 
-    public Task<SessionLobbyStateDto> JoinSessionAsync(string sessionId) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+        await AddToGroupsAsync(result.SessionGroups);
+        return result.LobbyState;
+    }
 
-    public Task LeaveSessionAsync(string sessionId) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public async Task<SessionLobbyStateDto> JoinSessionAsync(string sessionId)
+    {
+        var user = RequireAuthenticatedUser();
+        var result = await _gameEngine.JoinSessionAsync(
+            user,
+            Context.ConnectionId,
+            sessionId,
+            Context.ConnectionAborted);
 
-    public Task<IReadOnlyList<ScenarioSummaryDto>> ListScenariosAsync() =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+        await AddToGroupsAsync(result.SessionGroups);
+        return result.LobbyState;
+    }
 
-    public Task<IReadOnlyList<SessionSummaryDto>> ListSessionsAsync() =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public async Task LeaveSessionAsync(string sessionId)
+    {
+        var user = RequireAuthenticatedUser();
+        var sessionGroups = await _gameEngine.LeaveSessionAsync(
+            user,
+            Context.ConnectionId,
+            sessionId,
+            Context.ConnectionAborted);
 
-    public Task StartSessionAsync(string sessionId) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+        await RemoveFromGroupsAsync(sessionGroups);
+    }
 
-    public Task<GameSnapshotDto> RequestSnapshotAsync(string sessionId) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public Task<IReadOnlyList<ScenarioSummaryDto>> ListScenariosAsync()
+    {
+        RequireAuthenticatedUser();
+        return Task.FromResult(_gameEngine.ListScenarios());
+    }
 
-    public Task<DebriefingDto?> RequestDebriefingAsync(string sessionId) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public Task<IReadOnlyList<SessionSummaryDto>> ListSessionsAsync()
+    {
+        RequireAuthenticatedUser();
+        return Task.FromResult(_gameEngine.ListSessions());
+    }
 
-    public Task<ActionResultDto> InspecterAsync(InspectRequest request) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public Task StartSessionAsync(string sessionId)
+    {
+        var user = RequireAuthenticatedUser();
+        return _gameEngine.StartSessionAsync(user, sessionId, Context.ConnectionAborted);
+    }
 
-    public Task<ActionResultDto> TransmettreIndiceAsync(TransmitClueRequest request) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public Task<GameSnapshotDto> RequestSnapshotAsync(string sessionId)
+    {
+        var user = RequireAuthenticatedUser();
+        return Task.FromResult(_gameEngine.BuildSnapshot(user, sessionId));
+    }
 
-    public Task<ActionResultDto> AccuserAsync(AccuseRequest request) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public Task<DebriefingDto?> RequestDebriefingAsync(string sessionId)
+    {
+        var user = RequireAuthenticatedUser();
+        return Task.FromResult<DebriefingDto?>(_gameEngine.BuildDebriefing(user, sessionId));
+    }
 
-    public Task<ActionResultDto> SaboterAsync(SabotageRequest request) =>
-        throw new HubException(NotAvailableInMilestoneMessage);
+    public Task<ActionResultDto> InspecterAsync(InspectRequest request)
+    {
+        var user = RequireAuthenticatedUser();
+        return _gameEngine.InspecterAsync(user, request, Context.ConnectionAborted);
+    }
+
+    public Task<ActionResultDto> TransmettreIndiceAsync(TransmitClueRequest request)
+    {
+        var user = RequireAuthenticatedUser();
+        return _gameEngine.TransmettreIndiceAsync(user, request, Context.ConnectionAborted);
+    }
+
+    public Task<ActionResultDto> AccuserAsync(AccuseRequest request)
+    {
+        var user = RequireAuthenticatedUser();
+        return _gameEngine.AccuserAsync(user, request, Context.ConnectionAborted);
+    }
+
+    public Task<ActionResultDto> SaboterAsync(SabotageRequest request)
+    {
+        var user = RequireAuthenticatedUser();
+        return _gameEngine.SaboterAsync(user, request, Context.ConnectionAborted);
+    }
+
+    private ClaimsPrincipal RequireAuthenticatedUser()
+    {
+        var user = Context.User;
+        var userId = user?.GetUserId();
+
+        if (user?.Identity?.IsAuthenticated != true || string.IsNullOrWhiteSpace(userId))
+        {
+            throw new HubException("Identité utilisateur invalide.");
+        }
+
+        return user;
+    }
+
+    private async Task AddToGroupsAsync(IReadOnlyList<string> groups)
+    {
+        foreach (var group in groups)
+        {
+            await Groups.AddToGroupAsync(Context.ConnectionId, group, Context.ConnectionAborted);
+        }
+    }
+
+    private async Task RemoveFromGroupsAsync(IReadOnlyList<string> groups)
+    {
+        foreach (var group in groups)
+        {
+            await Groups.RemoveFromGroupAsync(Context.ConnectionId, group, Context.ConnectionAborted);
+        }
+    }
 }

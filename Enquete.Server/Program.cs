@@ -1,5 +1,6 @@
 using Enquete.Server.Auth;
 using Enquete.Server.Dispatching;
+using Enquete.Server.Game;
 using Enquete.Server.Hubs;
 using Enquete.Server.Scenarios;
 using Enquete.Server.Sessions;
@@ -14,6 +15,7 @@ builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddGameSessionStore();
 builder.Services.AddScenarioLoader();
 builder.Services.AddClueDispatcher();
+builder.Services.AddGameEngine();
 
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")

@@ -65,4 +65,42 @@ public static class HubGroupResolver
 
         return groups.AsReadOnly();
     }
+
+    public static IReadOnlyList<string> ResolveSessionGroups(
+        string sessionId,
+        GameRole role,
+        HabilitationLevel habilitation)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+
+        if (!Enum.IsDefined(role))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(role),
+                role,
+                "Rôle de jeu invalide.");
+        }
+
+        if (!Enum.IsDefined(habilitation))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(habilitation),
+                habilitation,
+                "Niveau d'habilitation invalide.");
+        }
+
+        var groups = new List<string>
+        {
+            EnqueteGroups.Session(sessionId),
+            EnqueteGroups.SessionRole(sessionId, role)
+        };
+
+        var maxHabilitation = (int)habilitation;
+        for (var lvl = 0; lvl <= maxHabilitation; lvl++)
+        {
+            groups.Add(EnqueteGroups.SessionHabilitation(sessionId, lvl));
+        }
+
+        return groups.AsReadOnly();
+    }
 }
