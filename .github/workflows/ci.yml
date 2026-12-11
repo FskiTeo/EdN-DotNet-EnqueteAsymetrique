@@ -33,3 +33,99 @@ jobs:
 
       - name: Test
         run: dotnet test EnqueteAsymetrique.slnx --configuration Release --no-build --verbosity normal
+
+  keycloak-signalr-integration:
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Start Keycloak service
+        run: docker compose up -d keycloak
+
+      - name: Wait for Keycloak OIDC discovery
+        run: |
+          for i in $(seq 1 60); do
+            status=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:8080/realms/enquete/.well-known/openid-configuration" || true)
+            if [ "$status" = "200" ]; then
+              echo "Keycloak OIDC discovery is ready (HTTP 200)."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Keycloak OIDC discovery did not return HTTP 200 in time."
+          docker compose logs --tail=100 keycloak || true
+          exit 1
+
+      - name: Restore and build Enquete.Server
+        run: |
+          dotnet restore Enquete.Server/Enquete.Server.csproj
+          dotnet build Enquete.Server/Enquete.Server.csproj --configuration Release --no-restore
+
+      - name: Start Enquete.Server and wait for healthcheck
+        env:
+          ASPNETCORE_ENVIRONMENT: Development
+          ASPNETCORE_URLS: http://localhost:5244
+          Keycloak__Authority: http://localhost:8080/realms/enquete
+          Keycloak__Audience: enquete-server
+          Keycloak__RequireHttpsMetadata: "false"
+        run: |
+          nohup dotnet run --project Enquete.Server/Enquete.Server.csproj --configuration Release --no-build --launch-profile "" </dev/null > /tmp/enquete-server.log 2>&1 &
+          SERVER_PID=$!
+          echo "$SERVER_PID" > /tmp/enquete-server.pid
+
+          for i in $(seq 1 30); do
+            status=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:5244/health" || true)
+            if [ "$status" = "200" ]; then
+              echo "Enquete.Server /health is ready (HTTP 200)."
+              exit 0
+            fi
+            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+              echo "Enquete.Server exited prematurely."
+              cat /tmp/enquete-server.log || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "Enquete.Server /health did not return HTTP 200 in time."
+          cat /tmp/enquete-server.log || true
+          exit 1
+
+      - name: Verify Keycloak JWT and SignalR Hub integration
+        env:
+          KEYCLOAK_BASE_URL: http://localhost:8080
+          SERVER_BASE_URL: http://localhost:5244
+        run: python3 infra/ci/verify-keycloak-signalr.py
+
+      - name: Collect diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== Enquete.Server logs ==="
+          if [ -f /tmp/enquete-server.log ]; then
+            cat /tmp/enquete-server.log
+          else
+            echo "(no /tmp/enquete-server.log found)"
+          fi
+          echo "=== Keycloak logs ==="
+          docker compose logs --tail=100 keycloak || true
+
+      - name: Cleanup services
+        if: always()
+        run: |
+          if [ -f /tmp/enquete-server.pid ]; then
+            SERVER_PID=$(cat /tmp/enquete-server.pid)
+            if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+              kill "$SERVER_PID" || true
+            fi
+            rm -f /tmp/enquete-server.pid
+          fi
+          docker compose down -v --remove-orphans || true
