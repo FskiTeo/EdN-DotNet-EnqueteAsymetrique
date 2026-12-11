@@ -1,0 +1,668 @@
+@using System.Text.RegularExpressions
+@using Microsoft.AspNetCore.SignalR
+@inject EnqueteHubClient HubClient
+
+<div class="card h-100 border-primary">
+    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <span class="fw-semibold">Panneaux d'actions</span>
+        <span class="badge @GetRoleBadgeClass(Self.Role)">
+            Vue @FormatRole(Self.Role)
+        </span>
+    </div>
+
+    <div class="card-body d-flex flex-column gap-3">
+        @if (!string.IsNullOrWhiteSpace(_feedbackMessage))
+        {
+            <div class="alert @(_feedbackSuccess ? "alert-success" : "alert-danger") alert-dismissible fade show mb-0"
+                 role="status">
+                <span>@_feedbackMessage</span>
+                <button type="button"
+                        class="btn-close"
+                        aria-label="Fermer"
+                        @onclick="ClearFeedback"></button>
+            </div>
+        }
+
+        @if (!IsConnected)
+        {
+            <div class="alert alert-warning mb-0 py-2 small" role="status">
+                Connexion SignalR inactive : les actions sont temporairement désactivées jusqu'à reconnexion.
+            </div>
+        }
+
+        @if (CurrentPhase == GamePhase.Lobby)
+        {
+            <div class="alert alert-light border mb-0 py-2 small">
+                La partie est en attente de démarrage. Les actions s'activeront une fois le briefing lancé.
+            </div>
+        }
+        else if (CurrentPhase == GamePhase.Terminee)
+        {
+            <div class="alert alert-secondary mb-0 py-2 small">
+                La partie est terminée. Aucune nouvelle action de jeu n'est possible.
+            </div>
+        }
+
+        @if (Self.Role == GameRole.MaitreDuJeu)
+        {
+            <section class="card border-warning">
+                <div class="card-header bg-dark text-warning fw-semibold d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <span>Supervision Maître du Jeu</span>
+                    <span class="badge bg-warning text-dark">Arbitrage</span>
+                </div>
+                <div class="card-body d-flex flex-column gap-3">
+                    <p class="small mb-0">
+                        Vous supervisez le déroulement de la session sans inspecter ni accuser. Utilisez le panneau de
+                        transmission ci-dessous pour diffuser des indices ciblés aux participants.
+                    </p>
+
+                    <div class="alert alert-warning py-2 px-3 small mb-0">
+                        <strong>Rappel de confidentialité :</strong> ne divulguez les indices sensibles qu'aux joueurs
+                        pertinents selon le scénario et leur niveau d'habilitation.
+                    </div>
+
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <h3 class="h6 mb-2">Cibles du scénario (@AvailableTargets.Count)</h3>
+                            @if (AvailableTargets.Count == 0)
+                            {
+                                <p class="text-muted small mb-0">Aucune cible définie.</p>
+                            }
+                            else
+                            {
+                                <ul class="list-group list-group-flush small border rounded">
+                                    @foreach (var target in AvailableTargets)
+                                    {
+                                        <li class="list-group-item">
+                                            <div class="d-flex flex-wrap align-items-center justify-content-between gap-1">
+                                                <span class="fw-semibold">@target.Label</span>
+                                                <span class="badge @(target.IsInspected ? "bg-success" : "bg-secondary")">
+                                                    @(target.IsInspected ? "Inspectée" : "Non inspectée")
+                                                </span>
+                                            </div>
+                                            @if (!string.IsNullOrWhiteSpace(target.Category))
+                                            {
+                                                <div class="text-muted">Catégorie : @target.Category</div>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(target.Description))
+                                            {
+                                                <div class="text-muted">@target.Description</div>
+                                            }
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        </div>
+
+                        <div class="col-md-6">
+                            <h3 class="h6 mb-2">Suspects (@Suspects.Count)</h3>
+                            @if (Suspects.Count == 0)
+                            {
+                                <p class="text-muted small mb-0">Aucun suspect défini.</p>
+                            }
+                            else
+                            {
+                                <ul class="list-group list-group-flush small border rounded">
+                                    @foreach (var suspect in Suspects)
+                                    {
+                                        <li class="list-group-item">
+                                            <div class="fw-semibold">@suspect.DisplayName</div>
+                                            @if (!string.IsNullOrWhiteSpace(suspect.RoleOrTitle))
+                                            {
+                                                <div class="text-muted">@suspect.RoleOrTitle</div>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(suspect.Summary))
+                                            {
+                                                <div class="text-muted">@suspect.Summary</div>
+                                            }
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        </div>
+                    </div>
+                </div>
+            </section>
+        }
+        else
+        {
+            <section class="card">
+                <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <span class="fw-semibold">Inspecter une cible</span>
+                    <span class="badge @(CanInspect ? "bg-primary" : "bg-secondary")">
+                        @(CanInspect ? "Disponible" : "Indisponible")
+                    </span>
+                </div>
+                <div class="card-body d-flex flex-column gap-2">
+                    @if (AvailableTargets.Count == 0)
+                    {
+                        <p class="text-muted small mb-0">Aucune cible disponible dans ce scénario.</p>
+                    }
+                    else
+                    {
+                        <div class="list-group" role="radiogroup" aria-label="Cibles inspectables">
+                            @foreach (var target in AvailableTargets)
+                            {
+                                var isSelected = string.Equals(_selectedInspectTargetId, target.TargetId, StringComparison.Ordinal);
+                                <button type="button"
+                                        class="list-group-item list-group-item-action text-start @(isSelected ? "active" : string.Empty)"
+                                        disabled="@_isSubmitting"
+                                        @onclick="() => _selectedInspectTargetId = target.TargetId">
+                                    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                                        <div class="d-flex flex-wrap align-items-center gap-2">
+                                            <span class="fw-semibold">@target.Label</span>
+                                            @if (!string.IsNullOrWhiteSpace(target.Category))
+                                            {
+                                                <span class="badge @(isSelected ? "bg-light text-dark" : "bg-info text-dark")">
+                                                    @target.Category
+                                                </span>
+                                            }
+                                        </div>
+                                        @if (target.IsInspected)
+                                        {
+                                            <span class="badge bg-success">Inspectée</span>
+                                        }
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(target.Description))
+                                    {
+                                        <div class="small mt-1 @(isSelected ? "text-white-50" : "text-muted")">
+                                            @target.Description
+                                        </div>
+                                    }
+                                </button>
+                            }
+                        </div>
+
+                        <div class="d-flex justify-content-end pt-1">
+                            <button type="button"
+                                    class="btn btn-primary btn-sm"
+                                    disabled="@(!CanInspect || string.IsNullOrWhiteSpace(_selectedInspectTargetId))"
+                                    @onclick="ExecuteInspectAsync">
+                                @(_isSubmitting ? "Envoi en cours..." : "Inspecter cette cible")
+                            </button>
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+
+        @if (IsActivePhase)
+        {
+            <section class="card">
+                <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <span class="fw-semibold">Transmettre un indice</span>
+                    <span class="badge @(CanTransmit ? "bg-primary" : "bg-secondary")">
+                        @(CanTransmit ? "Disponible" : "Indisponible")
+                    </span>
+                </div>
+                <div class="card-body d-flex flex-column gap-2">
+                    @if (VisibleClues.Count == 0)
+                    {
+                        <p class="text-muted small mb-0">Aucun indice visible à transmettre pour le moment.</p>
+                    }
+                    else if (RecipientPlayers.Count == 0)
+                    {
+                        <p class="text-muted small mb-0">Aucun autre participant disponible pour recevoir un indice.</p>
+                    }
+                    else
+                    {
+                        <div class="row g-2">
+                            <div class="col-md-6">
+                                <label for="transmitClueSelect" class="form-label small text-muted mb-1">
+                                    Indice à transmettre
+                                </label>
+                                <select id="transmitClueSelect"
+                                        class="form-select form-select-sm"
+                                        disabled="@(!CanTransmit)"
+                                        @bind="_selectedClueId">
+                                    @foreach (var clue in VisibleClues)
+                                    {
+                                        <option value="@clue.ClueId">
+                                            @clue.Title (@FormatConfidentiality(clue.Confidentiality))
+                                        </option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="transmitRecipientSelect" class="form-label small text-muted mb-1">
+                                    Destinataire
+                                </label>
+                                <select id="transmitRecipientSelect"
+                                        class="form-select form-select-sm"
+                                        disabled="@(!CanTransmit)"
+                                        @bind="_selectedRecipientUserId">
+                                    @foreach (var player in RecipientPlayers)
+                                    {
+                                        <option value="@player.UserId">
+                                            @player.DisplayName@(player.IsGameMaster ? " (Maître du Jeu)" : string.Empty)@(!player.IsConnected ? " [Déconnecté]" : string.Empty)
+                                        </option>
+                                    }
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="d-flex justify-content-end pt-1">
+                            <button type="button"
+                                    class="btn btn-outline-primary btn-sm"
+                                    disabled="@(!CanTransmit || string.IsNullOrWhiteSpace(_selectedClueId) || string.IsNullOrWhiteSpace(_selectedRecipientUserId))"
+                                    @onclick="ExecuteTransmitClueAsync">
+                                @(_isSubmitting ? "Transmission..." : "Transmettre l'indice")
+                            </button>
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+
+        @if (Self.Role is GameRole.Enqueteur or GameRole.Analyste or GameRole.AgentDouble)
+        {
+            <section class="card">
+                <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <span class="fw-semibold">Accuser un suspect</span>
+                    <span class="badge @(CanAccuse ? "bg-warning text-dark" : "bg-secondary")">
+                        @(CanAccuse ? "Disponible" : "Indisponible")
+                    </span>
+                </div>
+                <div class="card-body d-flex flex-column gap-2">
+                    @if (Suspects.Count == 0)
+                    {
+                        <p class="text-muted small mb-0">Aucun suspect répertorié dans ce scénario.</p>
+                    }
+                    else
+                    {
+                        <div>
+                            <label for="accuseSuspectSelect" class="form-label small text-muted mb-1">
+                                Suspect visé
+                            </label>
+                            <select id="accuseSuspectSelect"
+                                    class="form-select form-select-sm"
+                                    disabled="@(!CanAccuse)"
+                                    @bind="_selectedSuspectId">
+                                @foreach (var suspect in Suspects)
+                                {
+                                    <option value="@suspect.SuspectId">
+                                        @suspect.DisplayName@(!string.IsNullOrWhiteSpace(suspect.RoleOrTitle) ? $" — {suspect.RoleOrTitle}" : string.Empty)
+                                    </option>
+                                }
+                            </select>
+                        </div>
+
+                        @if (SelectedSuspect is not null)
+                        {
+                            <div class="border rounded p-2 bg-light small">
+                                <div class="fw-semibold">@SelectedSuspect.DisplayName</div>
+                                @if (!string.IsNullOrWhiteSpace(SelectedSuspect.RoleOrTitle))
+                                {
+                                    <div class="text-muted">Fonction : @SelectedSuspect.RoleOrTitle</div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(SelectedSuspect.Summary))
+                                {
+                                    <div class="mt-1">@SelectedSuspect.Summary</div>
+                                }
+                            </div>
+                        }
+
+                        <div>
+                            <label for="accuseMotiveInput" class="form-label small text-muted mb-1">
+                                Motif (optionnel)
+                            </label>
+                            <textarea id="accuseMotiveInput"
+                                      class="form-control form-control-sm"
+                                      rows="2"
+                                      maxlength="500"
+                                      placeholder="Synthétisez les éléments retenus contre ce suspect..."
+                                      disabled="@(!CanAccuse)"
+                                      @bind="_accuseMotive"></textarea>
+                        </div>
+
+                        <div class="form-check">
+                            <input id="confirmAccusationCheckbox"
+                                   type="checkbox"
+                                   class="form-check-input"
+                                   disabled="@(!CanAccuse)"
+                                   @bind="_confirmAccusation" />
+                            <label class="form-check-label small" for="confirmAccusationCheckbox">
+                                Je confirme vouloir porter cette accusation formelle.
+                            </label>
+                        </div>
+
+                        <div class="d-flex justify-content-end">
+                            <button type="button"
+                                    class="btn btn-warning btn-sm"
+                                    disabled="@(!CanAccuse || string.IsNullOrWhiteSpace(_selectedSuspectId) || !_confirmAccusation)"
+                                    @onclick="ExecuteAccuseAsync">
+                                @(_isSubmitting ? "Accusation en cours..." : "Accuser ce suspect")
+                            </button>
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+
+        @if (Self.Role == GameRole.AgentDouble)
+        {
+            <section class="card border-danger">
+                <div class="card-header bg-danger-subtle text-danger fw-semibold d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <span>Saboter une cible</span>
+                    <span class="badge @(CanSabotage ? "bg-danger" : "bg-secondary")">
+                        @(CanSabotage ? "Action clandestine" : "Indisponible")
+                    </span>
+                </div>
+                <div class="card-body d-flex flex-column gap-2">
+                    @if (AvailableTargets.Count == 0)
+                    {
+                        <p class="text-muted small mb-0">Aucune cible sabotable disponible.</p>
+                    }
+                    else
+                    {
+                        <div>
+                            <label for="sabotageTargetSelect" class="form-label small text-muted mb-1">
+                                Cible à compromettre
+                            </label>
+                            <select id="sabotageTargetSelect"
+                                    class="form-select form-select-sm"
+                                    disabled="@(!CanSabotage)"
+                                    @bind="_selectedSabotageTargetId">
+                                @foreach (var target in AvailableTargets)
+                                {
+                                    <option value="@target.TargetId">
+                                        @target.Label@(!string.IsNullOrWhiteSpace(target.Category) ? $" ({target.Category})" : string.Empty)
+                                    </option>
+                                }
+                            </select>
+                        </div>
+
+                        @if (SelectedSabotageTarget is not null && !string.IsNullOrWhiteSpace(SelectedSabotageTarget.Description))
+                        {
+                            <p class="small text-muted mb-0">@SelectedSabotageTarget.Description</p>
+                        }
+
+                        <div class="d-flex justify-content-end pt-1">
+                            <button type="button"
+                                    class="btn btn-danger btn-sm"
+                                    disabled="@(!CanSabotage || string.IsNullOrWhiteSpace(_selectedSabotageTargetId))"
+                                    @onclick="ExecuteSabotageAsync">
+                                @(_isSubmitting ? "Sabotage..." : "Saboter discrètement")
+                            </button>
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+    </div>
+</div>
+
+@code {
+    private static readonly Regex BearerTokenRegex = new(
+        @"Bearer\s+[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex JwtRegex = new(
+        @"\beyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\b",
+        RegexOptions.Compiled);
+
+    private bool _isSubmitting;
+    private bool _feedbackSuccess;
+    private string? _feedbackMessage;
+
+    private string _selectedInspectTargetId = string.Empty;
+    private string _selectedClueId = string.Empty;
+    private string _selectedRecipientUserId = string.Empty;
+    private string _selectedSuspectId = string.Empty;
+    private string _accuseMotive = string.Empty;
+    private bool _confirmAccusation;
+    private string _selectedSabotageTargetId = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string SessionId { get; set; } = string.Empty;
+
+    [Parameter]
+    public GamePhase CurrentPhase { get; set; }
+
+    [Parameter, EditorRequired]
+    public PlayerProfileDto Self { get; set; } = default!;
+
+    [Parameter]
+    public IReadOnlyList<PlayerPublicDto> Players { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<ClueDto> VisibleClues { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<TargetDto> AvailableTargets { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<SuspectDto> Suspects { get; set; } = [];
+
+    [Parameter]
+    public bool IsConnected { get; set; }
+
+    [Parameter]
+    public EventCallback<ActionResultDto> OnActionCompleted { get; set; }
+
+    private bool IsActivePhase =>
+        CurrentPhase is GamePhase.Briefing or GamePhase.Enquete or GamePhase.Deliberation;
+
+    private bool CanInspect =>
+        !_isSubmitting &&
+        IsConnected &&
+        Self.Role != GameRole.MaitreDuJeu &&
+        Self.AllowedActions.Contains(ActionType.Inspecter);
+
+    private bool CanTransmit =>
+        !_isSubmitting &&
+        IsConnected &&
+        IsActivePhase &&
+        Self.AllowedActions.Contains(ActionType.TransmettreIndice);
+
+    private bool CanAccuse =>
+        !_isSubmitting &&
+        IsConnected &&
+        Self.Role is GameRole.Enqueteur or GameRole.Analyste or GameRole.AgentDouble &&
+        Self.AllowedActions.Contains(ActionType.Accuser);
+
+    private bool CanSabotage =>
+        !_isSubmitting &&
+        IsConnected &&
+        Self.Role == GameRole.AgentDouble &&
+        Self.AllowedActions.Contains(ActionType.Saboter);
+
+    private IReadOnlyList<PlayerPublicDto> RecipientPlayers =>
+        Players
+            .Where(p => !string.Equals(p.UserId, Self.UserId, StringComparison.Ordinal))
+            .ToList();
+
+    private SuspectDto? SelectedSuspect =>
+        Suspects.FirstOrDefault(s => string.Equals(s.SuspectId, _selectedSuspectId, StringComparison.Ordinal));
+
+    private TargetDto? SelectedSabotageTarget =>
+        AvailableTargets.FirstOrDefault(t => string.Equals(t.TargetId, _selectedSabotageTargetId, StringComparison.Ordinal));
+
+    protected override void OnParametersSet()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedInspectTargetId) ||
+            !AvailableTargets.Any(t => string.Equals(t.TargetId, _selectedInspectTargetId, StringComparison.Ordinal)))
+        {
+            _selectedInspectTargetId =
+                AvailableTargets.FirstOrDefault(t => !t.IsInspected)?.TargetId ??
+                AvailableTargets.FirstOrDefault()?.TargetId ??
+                string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(_selectedSabotageTargetId) ||
+            !AvailableTargets.Any(t => string.Equals(t.TargetId, _selectedSabotageTargetId, StringComparison.Ordinal)))
+        {
+            _selectedSabotageTargetId = AvailableTargets.FirstOrDefault()?.TargetId ?? string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(_selectedClueId) ||
+            !VisibleClues.Any(c => string.Equals(c.ClueId, _selectedClueId, StringComparison.Ordinal)))
+        {
+            _selectedClueId = VisibleClues.FirstOrDefault()?.ClueId ?? string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(_selectedRecipientUserId) ||
+            !RecipientPlayers.Any(p => string.Equals(p.UserId, _selectedRecipientUserId, StringComparison.Ordinal)))
+        {
+            _selectedRecipientUserId = RecipientPlayers.FirstOrDefault()?.UserId ?? string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(_selectedSuspectId) ||
+            !Suspects.Any(s => string.Equals(s.SuspectId, _selectedSuspectId, StringComparison.Ordinal)))
+        {
+            _selectedSuspectId = Suspects.FirstOrDefault()?.SuspectId ?? string.Empty;
+            _confirmAccusation = false;
+        }
+    }
+
+    private Task ExecuteInspectAsync()
+    {
+        if (!CanInspect || string.IsNullOrWhiteSpace(_selectedInspectTargetId))
+        {
+            return Task.CompletedTask;
+        }
+
+        var targetId = _selectedInspectTargetId;
+        return ExecuteActionAsync(() => HubClient.InspecterAsync(SessionId, targetId));
+    }
+
+    private Task ExecuteTransmitClueAsync()
+    {
+        if (!CanTransmit ||
+            string.IsNullOrWhiteSpace(_selectedClueId) ||
+            string.IsNullOrWhiteSpace(_selectedRecipientUserId))
+        {
+            return Task.CompletedTask;
+        }
+
+        var clueId = _selectedClueId;
+        var recipientUserId = _selectedRecipientUserId;
+        return ExecuteActionAsync(() => HubClient.TransmettreIndiceAsync(SessionId, clueId, recipientUserId));
+    }
+
+    private Task ExecuteAccuseAsync()
+    {
+        if (!CanAccuse ||
+            string.IsNullOrWhiteSpace(_selectedSuspectId) ||
+            !_confirmAccusation)
+        {
+            return Task.CompletedTask;
+        }
+
+        var suspectId = _selectedSuspectId;
+        var motive = string.IsNullOrWhiteSpace(_accuseMotive) ? null : _accuseMotive.Trim();
+        return ExecuteActionAsync(
+            () => HubClient.AccuserAsync(SessionId, suspectId, motive),
+            onSuccess: () =>
+            {
+                _confirmAccusation = false;
+                _accuseMotive = string.Empty;
+            });
+    }
+
+    private Task ExecuteSabotageAsync()
+    {
+        if (!CanSabotage || string.IsNullOrWhiteSpace(_selectedSabotageTargetId))
+        {
+            return Task.CompletedTask;
+        }
+
+        var targetId = _selectedSabotageTargetId;
+        return ExecuteActionAsync(() => HubClient.SaboterAsync(SessionId, targetId));
+    }
+
+    private async Task ExecuteActionAsync(Func<Task<ActionResultDto>> actionCall, Action? onSuccess = null)
+    {
+        if (_isSubmitting || !IsConnected || string.IsNullOrWhiteSpace(SessionId))
+        {
+            return;
+        }
+
+        _isSubmitting = true;
+        _feedbackMessage = null;
+        _feedbackSuccess = false;
+
+        try
+        {
+            var result = await actionCall();
+            _feedbackSuccess = result.Success;
+            _feedbackMessage = SanitizeText(
+                result.Message,
+                result.Success
+                    ? "Action exécutée avec succès."
+                    : "L'action a été refusée par le serveur.");
+
+            if (result.Success)
+            {
+                onSuccess?.Invoke();
+            }
+
+            if (OnActionCompleted.HasDelegate)
+            {
+                await OnActionCompleted.InvokeAsync(result);
+            }
+        }
+        catch (Exception ex)
+        {
+            _feedbackSuccess = false;
+            _feedbackMessage = FormatActionError(ex);
+        }
+        finally
+        {
+            _isSubmitting = false;
+        }
+    }
+
+    private void ClearFeedback()
+    {
+        _feedbackMessage = null;
+        _feedbackSuccess = false;
+    }
+
+    private static string FormatActionError(Exception exception) => exception switch
+    {
+        HubException hubEx => $"Action refusée : {SanitizeText(hubEx.Message, "erreur SignalR.")}",
+        InvalidOperationException invalidEx => SanitizeText(invalidEx.Message, "Connexion SignalR indisponible."),
+        OperationCanceledException => "L'opération a été annulée ou a expiré.",
+        _ => SanitizeText(exception.Message, "Impossible d'exécuter l'action demandée.")
+    };
+
+    private static string SanitizeText(string? message, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return fallback;
+        }
+
+        var sanitized = BearerTokenRegex.Replace(message, "Bearer [JETON MASQUÉ]");
+        return JwtRegex.Replace(sanitized, "[JETON MASQUÉ]");
+    }
+
+    private static string FormatRole(GameRole role) => role switch
+    {
+        GameRole.Enqueteur => "Enquêteur",
+        GameRole.Analyste => "Analyste",
+        GameRole.AgentDouble => "Agent Double",
+        GameRole.MaitreDuJeu => "Maître du Jeu",
+        _ => role.ToString()
+    };
+
+    private static string GetRoleBadgeClass(GameRole role) => role switch
+    {
+        GameRole.Enqueteur => "bg-primary",
+        GameRole.Analyste => "bg-info text-dark",
+        GameRole.AgentDouble => "bg-danger",
+        GameRole.MaitreDuJeu => "bg-dark text-warning border border-warning",
+        _ => "bg-secondary"
+    };
+
+    private static string FormatConfidentiality(ConfidentialityLevel level) => level switch
+    {
+        ConfidentialityLevel.Public => "Public",
+        ConfidentialityLevel.Restreint => "Restreint",
+        ConfidentialityLevel.Confidentiel => "Confidentiel",
+        ConfidentialityLevel.SecretCamp => "Secret de camp",
+        ConfidentialityLevel.MaitreDuJeu => "Maître du Jeu",
+        _ => level.ToString()
+    };
+}
