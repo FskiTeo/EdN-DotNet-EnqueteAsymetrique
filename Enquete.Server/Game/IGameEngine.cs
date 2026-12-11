@@ -46,6 +46,8 @@ public interface IGameEngine
         string sessionId,
         CancellationToken cancellationToken = default);
 
+    Task TickActiveSessionsAsync(CancellationToken cancellationToken = default);
+
     GameSnapshotDto BuildSnapshot(
         ClaimsPrincipal caller,
         string sessionId);

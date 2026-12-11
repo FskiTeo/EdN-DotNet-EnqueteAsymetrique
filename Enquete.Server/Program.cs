@@ -16,6 +16,7 @@ builder.Services.AddGameSessionStore();
 builder.Services.AddScenarioLoader();
 builder.Services.AddClueDispatcher();
 builder.Services.AddGameEngine();
+builder.Services.AddGameClock();
 
 var allowedOrigins = builder.Configuration
     .GetSection("Cors:AllowedOrigins")

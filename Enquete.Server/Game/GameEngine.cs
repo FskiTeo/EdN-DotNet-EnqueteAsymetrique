@@ -7,6 +7,7 @@ using Enquete.Server.Sessions;
 using Enquete.Shared.Dtos;
 using Enquete.Shared.Enums;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Logging;
 
 namespace Enquete.Server.Game;
 
@@ -17,7 +18,8 @@ public sealed class GameEngine(
     IGameSessionStore sessionStore,
     IScenarioProvider scenarioProvider,
     IClueDispatcher clueDispatcher,
-    TimeProvider timeProvider) : IGameEngine
+    TimeProvider timeProvider,
+    ILogger<GameEngine>? logger = null) : IGameEngine
 {
     private const string SabotagedInspectionMessage =
         "Inspection effectuée : la piste semble altérée ou inexploitable.";
@@ -33,6 +35,8 @@ public sealed class GameEngine(
 
     private readonly TimeProvider _timeProvider =
         timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+
+    private readonly ILogger<GameEngine>? _logger = logger;
 
     public IReadOnlyList<ScenarioSummaryDto> ListScenarios() =>
         _scenarioProvider.ListScenarios();
@@ -433,11 +437,28 @@ public sealed class GameEngine(
                         state.Clues[clueDef.ClueId] = storedClue;
                     }
 
+                    var cluesToDispatch = new List<StoredClue>();
+                    var eventsToDispatch = new List<StoredEvent>();
+                    TriggerScriptedEventsForPhase(
+                        state,
+                        scenario,
+                        firstPhase.Phase,
+                        elapsedSeconds: 0,
+                        now,
+                        cluesToDispatch,
+                        eventsToDispatch);
+
                     var snapshots = state.Players.Values
                         .Select(player => (player.UserId, BuildSnapshotInternal(state, scenario, player, now)))
                         .ToArray();
 
-                    return new StartMutationOutcome(null, firstPhase.Phase, snapshots);
+                    return new StartMutationOutcome(
+                        null,
+                        firstPhase.Phase,
+                        snapshots,
+                        cluesToDispatch,
+                        eventsToDispatch,
+                        ClonePlayersForDispatch(state));
                 },
                 out var outcome) || outcome is null)
         {
@@ -449,6 +470,24 @@ public sealed class GameEngine(
             throw new HubException(outcome.Error);
         }
 
+        foreach (var clue in outcome.CluesToDispatch)
+        {
+            await _clueDispatcher.DispatchClueAsync(
+                normalizedSessionId,
+                clue,
+                outcome.PlayersSnapshot,
+                cancellationToken);
+        }
+
+        foreach (var ev in outcome.EventsToDispatch)
+        {
+            await _clueDispatcher.DispatchEventAsync(
+                normalizedSessionId,
+                ev,
+                outcome.PlayersSnapshot,
+                cancellationToken);
+        }
+
         await _clueDispatcher.BroadcastPhaseChangedAsync(
             normalizedSessionId,
             outcome.NewPhase,
@@ -457,6 +496,30 @@ public sealed class GameEngine(
         foreach (var (userId, snapshot) in outcome.Snapshots)
         {
             await _clueDispatcher.SendSnapshotToUserAsync(userId, snapshot, cancellationToken);
+        }
+    }
+
+    public async Task TickActiveSessionsAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var activeSessionIds = _sessionStore.GetActiveSessionIds();
+        foreach (var sessionId in activeSessionIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                await TickSessionAsync(sessionId, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Erreur lors du tick de la session '{SessionId}'.", sessionId);
+            }
         }
     }
 
@@ -1104,6 +1167,243 @@ public sealed class GameEngine(
         return outcome.Result!;
     }
 
+    private async Task TickSessionAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!_sessionStore.TryUpdate(
+                sessionId,
+                state =>
+                {
+                    if (state.Phase is GamePhase.Lobby or GamePhase.Terminee)
+                    {
+                        return TickMutationOutcome.NoOp;
+                    }
+
+                    if (!_scenarioProvider.TryGetScenario(state.ScenarioId, out var scenario))
+                    {
+                        return TickMutationOutcome.NoOp;
+                    }
+
+                    var activePhases = scenario.Phases
+                        .Where(static p =>
+                            p.Phase is GamePhase.Briefing or GamePhase.Enquete or GamePhase.Deliberation
+                            && p.DurationSeconds > 0)
+                        .ToList();
+
+                    var currentPhaseIndex = activePhases.FindIndex(p => p.Phase == state.Phase);
+                    if (currentPhaseIndex < 0)
+                    {
+                        return TickMutationOutcome.NoOp;
+                    }
+
+                    var currentPhaseDef = activePhases[currentPhaseIndex];
+                    var now = _timeProvider.GetUtcNow();
+
+                    state.RemainingSeconds = Math.Max(0, state.RemainingSeconds - 1);
+                    var elapsedSeconds = currentPhaseDef.DurationSeconds - state.RemainingSeconds;
+
+                    var cluesToDispatch = new List<StoredClue>();
+                    var eventsToDispatch = new List<StoredEvent>();
+
+                    TriggerScriptedEventsForPhase(
+                        state,
+                        scenario,
+                        state.Phase,
+                        elapsedSeconds,
+                        now,
+                        cluesToDispatch,
+                        eventsToDispatch);
+
+                    GamePhase? newPhase = null;
+                    IReadOnlyList<(string UserId, GameSnapshotDto Snapshot)> snapshotsToSend = [];
+                    DebriefingDto? debriefing = null;
+
+                    if (state.RemainingSeconds == 0)
+                    {
+                        if (currentPhaseIndex + 1 < activePhases.Count)
+                        {
+                            var nextPhase = activePhases[currentPhaseIndex + 1];
+                            state.Phase = nextPhase.Phase;
+                            state.RemainingSeconds = nextPhase.DurationSeconds;
+
+                            TriggerScriptedEventsForPhase(
+                                state,
+                                scenario,
+                                nextPhase.Phase,
+                                elapsedSeconds: 0,
+                                now,
+                                cluesToDispatch,
+                                eventsToDispatch);
+
+                            snapshotsToSend = state.Players.Values
+                                .Select(player => (player.UserId, BuildSnapshotInternal(state, scenario, player, now)))
+                                .ToArray();
+                            newPhase = nextPhase.Phase;
+                        }
+                        else
+                        {
+                            state.Phase = GamePhase.Terminee;
+                            state.Outcome = GameOutcome.TempsEcoule;
+                            state.EndedAtUtc = now;
+                            state.RemainingSeconds = 0;
+                            state.OutcomeSummary = !string.IsNullOrWhiteSpace(scenario.VictoryConditions.TimeExpiredSummary)
+                                ? scenario.VictoryConditions.TimeExpiredSummary
+                                : "Le temps imparti est écoulé.";
+
+                            var timeExpiredEvent = CreateStoredEvent(
+                                state.SessionId,
+                                "Le temps imparti est écoulé — la partie est terminée.",
+                                state.Phase,
+                                now,
+                                ConfidentialityLevel.Public,
+                                HabilitationLevel.Public,
+                                category: "FinDePartie");
+
+                            state.Events.Add(timeExpiredEvent);
+                            eventsToDispatch.Add(timeExpiredEvent);
+
+                            newPhase = GamePhase.Terminee;
+                            debriefing = BuildDebriefingInternal(state, scenario, now);
+                        }
+                    }
+
+                    var timerTick = new TimerTickDto(state.SessionId, state.Phase, state.RemainingSeconds, now);
+
+                    return new TickMutationOutcome(
+                        ShouldBroadcast: true,
+                        TimerTick: timerTick,
+                        CluesToDispatch: cluesToDispatch,
+                        EventsToDispatch: eventsToDispatch,
+                        NewPhase: newPhase,
+                        SnapshotsToSend: snapshotsToSend,
+                        Debriefing: debriefing,
+                        PlayersSnapshot: ClonePlayersForDispatch(state));
+                },
+                out var outcome) || outcome is null || !outcome.ShouldBroadcast)
+        {
+            return;
+        }
+
+        foreach (var clue in outcome.CluesToDispatch)
+        {
+            await _clueDispatcher.DispatchClueAsync(
+                sessionId,
+                clue,
+                outcome.PlayersSnapshot,
+                cancellationToken);
+        }
+
+        foreach (var ev in outcome.EventsToDispatch)
+        {
+            await _clueDispatcher.DispatchEventAsync(
+                sessionId,
+                ev,
+                outcome.PlayersSnapshot,
+                cancellationToken);
+        }
+
+        if (outcome.NewPhase.HasValue)
+        {
+            await _clueDispatcher.BroadcastPhaseChangedAsync(
+                sessionId,
+                outcome.NewPhase.Value,
+                cancellationToken);
+        }
+
+        await _clueDispatcher.BroadcastTimerTickAsync(outcome.TimerTick!, cancellationToken);
+
+        foreach (var (userId, snapshot) in outcome.SnapshotsToSend)
+        {
+            await _clueDispatcher.SendSnapshotToUserAsync(userId, snapshot, cancellationToken);
+        }
+
+        if (outcome.Debriefing is not null)
+        {
+            await _clueDispatcher.BroadcastDebriefingAsync(outcome.Debriefing, cancellationToken);
+        }
+    }
+
+    private static void TriggerScriptedEventsForPhase(
+        GameSessionState state,
+        ScenarioDefinition scenario,
+        GamePhase phase,
+        int elapsedSeconds,
+        DateTimeOffset now,
+        List<StoredClue> cluesToDispatch,
+        List<StoredEvent> eventsToDispatch)
+    {
+        foreach (var evt in scenario.ScriptedEvents)
+        {
+            if (evt.TriggerPhase != phase || evt.TriggerAfterSeconds > elapsedSeconds)
+            {
+                continue;
+            }
+
+            if (!state.TriggeredScriptedEventIds.Add(evt.EventId))
+            {
+                continue;
+            }
+
+            var storedEvent = CreateStoredEventForScriptedEvent(state.SessionId, evt, now);
+            state.Events.Add(storedEvent);
+            eventsToDispatch.Add(storedEvent);
+
+            if (!string.IsNullOrWhiteSpace(evt.UnlockClueId))
+            {
+                var clueDef = scenario.Clues.FirstOrDefault(c =>
+                    string.Equals(c.ClueId, evt.UnlockClueId, StringComparison.Ordinal));
+
+                if (clueDef is not null && !state.Clues.ContainsKey(clueDef.ClueId))
+                {
+                    var storedClue = CreateStoredClue(state.SessionId, clueDef, now);
+                    state.Clues[clueDef.ClueId] = storedClue;
+                    cluesToDispatch.Add(storedClue);
+                }
+            }
+        }
+    }
+
+    private static StoredEvent CreateStoredEventForScriptedEvent(
+        string sessionId,
+        ScenarioScriptedEventDefinition evt,
+        DateTimeOffset occurredAtUtc)
+    {
+        ConfidentialityLevel confidentiality;
+        IEnumerable<GameRole>? allowedRoles;
+
+        if (evt.TargetRoles.Count == 0)
+        {
+            confidentiality = ConfidentialityLevel.Public;
+            allowedRoles = null;
+        }
+        else if (evt.TargetRoles.All(static r => r == GameRole.MaitreDuJeu))
+        {
+            confidentiality = ConfidentialityLevel.MaitreDuJeu;
+            allowedRoles = evt.TargetRoles;
+        }
+        else if (evt.TargetRoles.All(static r => r == GameRole.AgentDouble))
+        {
+            confidentiality = ConfidentialityLevel.SecretCamp;
+            allowedRoles = evt.TargetRoles;
+        }
+        else
+        {
+            confidentiality = ConfidentialityLevel.Restreint;
+            allowedRoles = evt.TargetRoles;
+        }
+
+        return CreateStoredEvent(
+            sessionId,
+            evt.Message,
+            evt.TriggerPhase,
+            occurredAtUtc,
+            confidentiality,
+            HabilitationLevel.Public,
+            allowedRoles: allowedRoles,
+            category: evt.Category);
+    }
+
     private static CallerIdentity ResolveCallerIdentity(ClaimsPrincipal caller)
     {
         ArgumentNullException.ThrowIfNull(caller);
@@ -1371,9 +1671,25 @@ public sealed class GameEngine(
     private sealed record StartMutationOutcome(
         string? Error,
         GamePhase NewPhase,
-        IReadOnlyList<(string UserId, GameSnapshotDto Snapshot)> Snapshots)
+        IReadOnlyList<(string UserId, GameSnapshotDto Snapshot)> Snapshots,
+        IReadOnlyList<StoredClue> CluesToDispatch,
+        IReadOnlyList<StoredEvent> EventsToDispatch,
+        IReadOnlyCollection<SessionPlayerState> PlayersSnapshot)
     {
-        public static StartMutationOutcome Fail(string error) => new(error, default, []);
+        public static StartMutationOutcome Fail(string error) => new(error, default, [], [], [], []);
+    }
+
+    private sealed record TickMutationOutcome(
+        bool ShouldBroadcast,
+        TimerTickDto? TimerTick,
+        IReadOnlyList<StoredClue> CluesToDispatch,
+        IReadOnlyList<StoredEvent> EventsToDispatch,
+        GamePhase? NewPhase,
+        IReadOnlyList<(string UserId, GameSnapshotDto Snapshot)> SnapshotsToSend,
+        DebriefingDto? Debriefing,
+        IReadOnlyCollection<SessionPlayerState> PlayersSnapshot)
+    {
+        public static TickMutationOutcome NoOp { get; } = new(false, null, [], [], null, [], null, []);
     }
 
     private sealed record InspectMutationOutcome(

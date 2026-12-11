@@ -16,4 +16,21 @@ public static class GameEngineServiceCollectionExtensions
 
         return services;
     }
+
+    public static IServiceCollection AddGameClock(
+        this IServiceCollection services,
+        Action<GameClockOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddOptions<GameClockOptions>();
+        if (configure is not null)
+        {
+            services.Configure(configure);
+        }
+
+        services.AddHostedService<GameClockService>();
+        return services;
+    }
 }

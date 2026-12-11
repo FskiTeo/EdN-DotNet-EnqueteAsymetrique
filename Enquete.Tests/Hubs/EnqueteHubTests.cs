@@ -642,6 +642,12 @@ public sealed class EnqueteHubTests
             return Task.CompletedTask;
         }
 
+        public Task TickActiveSessionsAsync(CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(TickActiveSessionsAsync));
+            return Task.CompletedTask;
+        }
+
         public GameSnapshotDto BuildSnapshot(ClaimsPrincipal caller, string sessionId)
         {
             Invocations.Add(nameof(BuildSnapshot));

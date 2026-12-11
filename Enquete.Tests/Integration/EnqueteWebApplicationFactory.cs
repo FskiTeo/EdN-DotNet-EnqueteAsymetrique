@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Enquete.Server.Game;
 using Enquete.Shared.Constants;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
@@ -25,6 +26,10 @@ public sealed class EnqueteWebApplicationFactory : WebApplicationFactory<Program
 
         builder.ConfigureServices(services =>
         {
+            // Évite des ticks d'horloge spontanés pendant les tests d'isolation multi-clients qui vérifient l'absence de messages non sollicités.
+            services.Configure<GameClockOptions>(options =>
+                options.TickInterval = TimeSpan.FromHours(1));
+
             services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
             {
                 var configuration = new OpenIdConnectConfiguration
