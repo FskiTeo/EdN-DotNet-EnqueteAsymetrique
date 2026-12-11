@@ -235,51 +235,15 @@ else if (_snapshot is not null)
         </div>
 
         <div class="col-lg-7">
-            <div class="card h-100 border-primary">
-                <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
-                    <span class="fw-semibold">Panneaux d'actions</span>
-                    <span class="badge @GetRoleBadgeClass(_snapshot.Self.Role)">
-                        Vue @FormatRole(_snapshot.Self.Role)
-                    </span>
-                </div>
-                <div class="card-body d-flex flex-column justify-content-between gap-3">
-                    <div>
-                        <p class="text-muted mb-2">
-                            Emplacement réservé aux panneaux d'actions asymétriques (T2.8). L'autorisation effective reste systématiquement vérifiée côté serveur.
-                        </p>
-
-                        @switch (_snapshot.Self.Role)
-                        {
-                            case GameRole.Enqueteur:
-                                <div class="alert alert-light border mb-0">
-                                    <strong>Enquêteur :</strong> inspection de cibles (@_snapshot.AvailableTargets.Count disponibles), transmission d'indices et accusation parmi @_snapshot.Suspects.Count suspects.
-                                </div>
-                                break;
-                            case GameRole.Analyste:
-                                <div class="alert alert-light border mb-0">
-                                    <strong>Analyste :</strong> analyse et croisement d'indices confidentiels, inspection ciblée et transmission vers l'équipe.
-                                </div>
-                                break;
-                            case GameRole.AgentDouble:
-                                <div class="alert alert-light border mb-0">
-                                    <strong>Agent double :</strong> opérations clandestines de sabotage sur @_snapshot.AvailableTargets.Count cibles et actions de couverture.
-                                </div>
-                                break;
-                            case GameRole.MaitreDuJeu:
-                                <div class="alert alert-light border mb-0">
-                                    <strong>Maître du Jeu :</strong> supervision de l'ensemble des événements, des indices et de l'avancement des phases.
-                                </div>
-                                break;
-                        }
-                    </div>
-
-                    <div class="d-flex flex-wrap gap-2 small text-muted">
-                        <span class="badge bg-secondary">Cibles : @_snapshot.AvailableTargets.Count</span>
-                        <span class="badge bg-secondary">Suspects : @_snapshot.Suspects.Count</span>
-                        <span class="badge bg-secondary">Indices visibles : @_clues.Count</span>
-                    </div>
-                </div>
-            </div>
+            <RoleActionPanels SessionId="@_snapshot.SessionId"
+                              CurrentPhase="@CurrentPhase"
+                              Self="@_snapshot.Self"
+                              Players="@_players"
+                              VisibleClues="@_clues"
+                              AvailableTargets="@_snapshot.AvailableTargets"
+                              Suspects="@_snapshot.Suspects"
+                              IsConnected="@(HubClient.Status == HubConnectionStatus.Connected)"
+                              OnActionCompleted="HandleActionCompletedAsync" />
         </div>
     </div>
 
@@ -521,6 +485,21 @@ else if (_snapshot is not null)
                 _isBusy = false;
             }
         }
+    }
+
+    private async Task HandleActionCompletedAsync(ActionResultDto result)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (result.DiscoveredClue is not null)
+        {
+            UpsertClue(result.DiscoveredClue);
+        }
+
+        await RefreshSnapshotAsync();
     }
 
     private void ApplySnapshot(GameSnapshotDto snapshot)
