@@ -1,0 +1,67 @@
+<div class="card h-100">
+    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <span class="fw-semibold">Journal des événements</span>
+        <span class="badge bg-secondary">@Events.Count</span>
+    </div>
+    <div class="card-body">
+        @if (Events.Count == 0)
+        {
+            <p class="text-muted mb-0">Aucun événement enregistré pour le moment.</p>
+        }
+        else
+        {
+            <ul class="list-group list-group-flush overflow-auto" style="max-height: 32rem;">
+                @foreach (var gameEvent in OrderedEvents)
+                {
+                    <li class="list-group-item px-0">
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+                            <div class="d-flex flex-wrap align-items-center gap-1">
+                                <span class="badge @GetPhaseBadgeClass(gameEvent.Phase)">
+                                    @FormatPhase(gameEvent.Phase)
+                                </span>
+                                @if (!string.IsNullOrWhiteSpace(gameEvent.Category))
+                                {
+                                    <span class="badge bg-light text-dark border">
+                                        @gameEvent.Category
+                                    </span>
+                                }
+                            </div>
+                            <small class="text-muted" title="@gameEvent.OccurredAtUtc.ToString("O")">
+                                @gameEvent.OccurredAtUtc.ToLocalTime().ToString("HH:mm:ss")
+                            </small>
+                        </div>
+                        <div class="small">@gameEvent.Message</div>
+                    </li>
+                }
+            </ul>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter]
+    public IReadOnlyList<GameEventDto> Events { get; set; } = [];
+
+    private IEnumerable<GameEventDto> OrderedEvents =>
+        Events.OrderByDescending(e => e.OccurredAtUtc);
+
+    private static string FormatPhase(GamePhase phase) => phase switch
+    {
+        GamePhase.Lobby => "Lobby",
+        GamePhase.Briefing => "Briefing",
+        GamePhase.Enquete => "Enquête",
+        GamePhase.Deliberation => "Délibération",
+        GamePhase.Terminee => "Terminée",
+        _ => phase.ToString()
+    };
+
+    private static string GetPhaseBadgeClass(GamePhase phase) => phase switch
+    {
+        GamePhase.Lobby => "bg-primary",
+        GamePhase.Briefing => "bg-info text-dark",
+        GamePhase.Enquete => "bg-warning text-dark",
+        GamePhase.Deliberation => "bg-danger",
+        GamePhase.Terminee => "bg-secondary",
+        _ => "bg-secondary"
+    };
+}

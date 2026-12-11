@@ -1,0 +1,876 @@
+@page "/game/{SessionId}"
+@attribute [Authorize]
+@implements IDisposable
+@using Microsoft.AspNetCore.SignalR
+@inject EnqueteHubClient HubClient
+
+<PageTitle>Tableau de bord - Enquête Asymétrique</PageTitle>
+
+<div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1">
+            @(ScenarioDisplayTitle)
+        </h1>
+        <div class="d-flex flex-wrap align-items-center gap-2 text-muted small">
+            <span>Session : <code>@SessionId</code></span>
+            <span class="badge @GetPhaseBadgeClass(CurrentPhase)">@FormatPhase(CurrentPhase)</span>
+            @if (CurrentOutcome != GameOutcome.EnCours)
+            {
+                <span class="badge @GetOutcomeBadgeClass(CurrentOutcome)">
+                    @FormatOutcome(CurrentOutcome)
+                </span>
+            }
+        </div>
+    </div>
+
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        <div class="border rounded px-3 py-1 bg-light text-center" title="Temps restant dans la phase courante">
+            <div class="small text-muted lh-1">Chrono</div>
+            <div class="fs-5 fw-bold font-monospace lh-sm">@FormattedRemainingTime</div>
+        </div>
+
+        <span class="badge @GetStatusBadgeClass(HubClient.Status)">
+            @FormatConnectionStatus(HubClient.Status)
+        </span>
+
+        @if (HubClient.Status == HubConnectionStatus.Disconnected)
+        {
+            <button type="button"
+                    class="btn btn-sm btn-primary"
+                    disabled="@_isBusy"
+                    @onclick="RefreshSnapshotAsync">
+                Connecter
+            </button>
+        }
+
+        <button type="button"
+                class="btn btn-sm btn-outline-primary"
+                disabled="@_isBusy"
+                @onclick="RefreshSnapshotAsync">
+            Rafraîchir
+        </button>
+
+        <a href="lobby" class="btn btn-sm btn-outline-secondary">
+            Retour au lobby
+        </a>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_statusNotification))
+{
+    <div class="alert alert-info mb-3" role="status">
+        @_statusNotification
+    </div>
+}
+
+@if (!string.IsNullOrWhiteSpace(CurrentError))
+{
+    <div class="alert alert-danger d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3" role="alert">
+        <div>
+            <strong>Erreur :</strong> @CurrentError
+        </div>
+        <div class="d-flex gap-2">
+            <button type="button"
+                    class="btn btn-sm btn-outline-danger"
+                    disabled="@_isBusy"
+                    @onclick="RefreshSnapshotAsync">
+                Réessayer
+            </button>
+            <a href="lobby" class="btn btn-sm btn-secondary">Retour au lobby</a>
+        </div>
+    </div>
+}
+
+@if (_isLoadingInitial && _snapshot is null)
+{
+    <div class="card">
+        <div class="card-body">
+            <p class="mb-0 text-muted">Chargement du tableau de bord de la partie...</p>
+        </div>
+    </div>
+}
+else if (_snapshot is not null)
+{
+    @if (CurrentPhase == GamePhase.Terminee || _debriefing is not null)
+    {
+        <div class="card border-secondary mb-3">
+            <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <span class="fw-semibold">Débriefing de fin de partie</span>
+                <div class="d-flex align-items-center gap-2">
+                    <span class="badge @GetOutcomeBadgeClass(_debriefing?.Outcome ?? CurrentOutcome)">
+                        @FormatOutcome(_debriefing?.Outcome ?? CurrentOutcome)
+                    </span>
+                    @if (_debriefing is null)
+                    {
+                        <button type="button"
+                                class="btn btn-sm btn-outline-primary"
+                                disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected)"
+                                @onclick="LoadDebriefingAsync">
+                            Charger le débriefing
+                        </button>
+                    }
+                </div>
+            </div>
+            <div class="card-body">
+                @if (_debriefing is null)
+                {
+                    <p class="text-muted mb-0">
+                        La partie est terminée. Cliquez sur « Charger le débriefing » si le bilan complet ne s'est pas encore affiché.
+                    </p>
+                }
+                else
+                {
+                    <p class="mb-3">@_debriefing.Summary</p>
+
+                    @if (_debriefing.Players.Count > 0)
+                    {
+                        <h2 class="h6">Révélation des rôles</h2>
+                        <div class="table-responsive">
+                            <table class="table table-sm table-bordered align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>Participant</th>
+                                        <th>Rôle</th>
+                                        <th>Habilitation</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var reveal in _debriefing.Players)
+                                    {
+                                        <tr>
+                                            <td>@reveal.DisplayName</td>
+                                            <td>
+                                                <span class="badge @GetRoleBadgeClass(reveal.Role)">
+                                                    @FormatRole(reveal.Role)
+                                                </span>
+                                            </td>
+                                            <td>
+                                                <span class="badge bg-secondary">
+                                                    @FormatHabilitation(reveal.Habilitation)
+                                                </span>
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+    }
+
+    <div class="row g-3 mb-3">
+        <div class="col-lg-5">
+            <div class="card h-100">
+                <div class="card-header fw-semibold">Mon profil opérationnel</div>
+                <div class="card-body">
+                    <dl class="row mb-3">
+                        <dt class="col-sm-4">Nom</dt>
+                        <dd class="col-sm-8">@_snapshot.Self.DisplayName</dd>
+
+                        <dt class="col-sm-4">Rôle</dt>
+                        <dd class="col-sm-8">
+                            <span class="badge @GetRoleBadgeClass(_snapshot.Self.Role)">
+                                @FormatRole(_snapshot.Self.Role)
+                            </span>
+                        </dd>
+
+                        <dt class="col-sm-4">Habilitation</dt>
+                        <dd class="col-sm-8">
+                            <span class="badge bg-dark">
+                                @FormatHabilitation(_snapshot.Self.Habilitation)
+                            </span>
+                        </dd>
+
+                        <dt class="col-sm-4">Actions autorisées</dt>
+                        <dd class="col-sm-8">
+                            @if (_snapshot.Self.AllowedActions.Count == 0)
+                            {
+                                <span class="text-muted">Aucune action disponible</span>
+                            }
+                            else
+                            {
+                                <div class="d-flex flex-wrap gap-1">
+                                    @foreach (var action in _snapshot.Self.AllowedActions)
+                                    {
+                                        <span class="badge bg-primary">@FormatAction(action)</span>
+                                    }
+                                </div>
+                            }
+                        </dd>
+                    </dl>
+
+                    <h2 class="h6">Participants (@_players.Count)</h2>
+                    @if (_players.Count == 0)
+                    {
+                        <p class="text-muted mb-0">Aucun participant recensé.</p>
+                    }
+                    else
+                    {
+                        <ul class="list-group list-group-flush">
+                            @foreach (var player in _players)
+                            {
+                                <li class="list-group-item px-0 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                                    <div class="d-flex align-items-center gap-2">
+                                        <span>@player.DisplayName</span>
+                                        @if (string.Equals(player.UserId, _snapshot.Self.UserId, StringComparison.Ordinal))
+                                        {
+                                            <span class="badge bg-light text-dark border">Vous</span>
+                                        }
+                                        @if (player.IsGameMaster)
+                                        {
+                                            <span class="badge bg-warning text-dark">Maître du Jeu</span>
+                                        }
+                                    </div>
+                                    <span class="badge @(player.IsConnected ? "bg-success" : "bg-secondary")">
+                                        @(player.IsConnected ? "Connecté" : "Déconnecté")
+                                    </span>
+                                </li>
+                            }
+                        </ul>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-7">
+            <div class="card h-100 border-primary">
+                <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                    <span class="fw-semibold">Panneaux d'actions</span>
+                    <span class="badge @GetRoleBadgeClass(_snapshot.Self.Role)">
+                        Vue @FormatRole(_snapshot.Self.Role)
+                    </span>
+                </div>
+                <div class="card-body d-flex flex-column justify-content-between gap-3">
+                    <div>
+                        <p class="text-muted mb-2">
+                            Emplacement réservé aux panneaux d'actions asymétriques (T2.8). L'autorisation effective reste systématiquement vérifiée côté serveur.
+                        </p>
+
+                        @switch (_snapshot.Self.Role)
+                        {
+                            case GameRole.Enqueteur:
+                                <div class="alert alert-light border mb-0">
+                                    <strong>Enquêteur :</strong> inspection de cibles (@_snapshot.AvailableTargets.Count disponibles), transmission d'indices et accusation parmi @_snapshot.Suspects.Count suspects.
+                                </div>
+                                break;
+                            case GameRole.Analyste:
+                                <div class="alert alert-light border mb-0">
+                                    <strong>Analyste :</strong> analyse et croisement d'indices confidentiels, inspection ciblée et transmission vers l'équipe.
+                                </div>
+                                break;
+                            case GameRole.AgentDouble:
+                                <div class="alert alert-light border mb-0">
+                                    <strong>Agent double :</strong> opérations clandestines de sabotage sur @_snapshot.AvailableTargets.Count cibles et actions de couverture.
+                                </div>
+                                break;
+                            case GameRole.MaitreDuJeu:
+                                <div class="alert alert-light border mb-0">
+                                    <strong>Maître du Jeu :</strong> supervision de l'ensemble des événements, des indices et de l'avancement des phases.
+                                </div>
+                                break;
+                        }
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-2 small text-muted">
+                        <span class="badge bg-secondary">Cibles : @_snapshot.AvailableTargets.Count</span>
+                        <span class="badge bg-secondary">Suspects : @_snapshot.Suspects.Count</span>
+                        <span class="badge bg-secondary">Indices visibles : @_clues.Count</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row g-3">
+        <div class="col-lg-5">
+            <EventFeed Events="@_events" />
+        </div>
+        <div class="col-lg-7">
+            <ClueDrawer Clues="@_clues" Players="@_players" />
+        </div>
+    </div>
+}
+
+@code {
+    private bool _disposed;
+    private bool _isBusy;
+    private bool _isLoadingInitial = true;
+    private bool _wasReconnecting;
+    private string? _loadedSessionId;
+    private string? _localError;
+    private string? _statusNotification;
+
+    private GameSnapshotDto? _snapshot;
+    private GamePhase _phase = GamePhase.Lobby;
+    private GameOutcome _outcome = GameOutcome.EnCours;
+    private int _remainingSeconds;
+    private List<PlayerPublicDto> _players = [];
+    private List<ClueDto> _clues = [];
+    private List<GameEventDto> _events = [];
+    private DebriefingDto? _debriefing;
+
+    [Parameter]
+    public string SessionId { get; set; } = string.Empty;
+
+    private string? CurrentError => !string.IsNullOrWhiteSpace(_localError) ? _localError : HubClient.LastError;
+
+    private GamePhase CurrentPhase => _phase;
+
+    private GameOutcome CurrentOutcome => _outcome;
+
+    private string ScenarioDisplayTitle
+    {
+        get
+        {
+            if (_snapshot is null)
+            {
+                return "Tableau de bord de la partie";
+            }
+
+            return !string.IsNullOrWhiteSpace(_snapshot.ScenarioTitle)
+                ? _snapshot.ScenarioTitle
+                : _snapshot.ScenarioId;
+        }
+    }
+
+    private string FormattedRemainingTime
+    {
+        get
+        {
+            var clamped = Math.Max(0, _remainingSeconds);
+            var span = TimeSpan.FromSeconds(clamped);
+            return $"{(int)span.TotalMinutes:D2}:{span.Seconds:D2}";
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        HubClient.StatusChanged += OnHubStatusChanged;
+        HubClient.SnapshotReceived += OnSnapshotReceived;
+        HubClient.ClueReceived += OnClueReceived;
+        HubClient.EventReceived += OnEventReceived;
+        HubClient.TimerTickReceived += OnTimerTickReceived;
+        HubClient.PhaseChangedReceived += OnPhaseChangedReceived;
+        HubClient.DebriefingReceived += OnDebriefingReceived;
+        HubClient.SessionErrorReceived += OnSessionErrorReceived;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var normalizedSessionId = SessionId?.Trim() ?? string.Empty;
+        if (string.Equals(_loadedSessionId, normalizedSessionId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _loadedSessionId = normalizedSessionId;
+        ResetLocalState();
+        await LoadDashboardAsync();
+    }
+
+    private void ResetLocalState()
+    {
+        _snapshot = null;
+        _phase = GamePhase.Lobby;
+        _outcome = GameOutcome.EnCours;
+        _remainingSeconds = 0;
+        _players.Clear();
+        _clues.Clear();
+        _events.Clear();
+        _debriefing = null;
+        _localError = null;
+        _statusNotification = null;
+    }
+
+    private async Task LoadDashboardAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_loadedSessionId))
+        {
+            _isLoadingInitial = false;
+            _localError = "Identifiant de session manquant dans l'URL.";
+            return;
+        }
+
+        _isLoadingInitial = true;
+        await RefreshSnapshotCoreAsync(_loadedSessionId);
+        if (!_disposed)
+        {
+            _isLoadingInitial = false;
+        }
+    }
+
+    private async Task RefreshSnapshotAsync()
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(_loadedSessionId))
+        {
+            return;
+        }
+
+        await RefreshSnapshotCoreAsync(_loadedSessionId);
+    }
+
+    private async Task RefreshSnapshotCoreAsync(string sessionId)
+    {
+        _isBusy = true;
+        _localError = null;
+
+        try
+        {
+            if (HubClient.Status == HubConnectionStatus.Disconnected)
+            {
+                await HubClient.ConnectAsync();
+            }
+
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (HubClient.Status == HubConnectionStatus.Connected)
+            {
+                GameSnapshotDto snapshot;
+                try
+                {
+                    snapshot = await HubClient.RequestSnapshotAsync(sessionId);
+                }
+                catch (HubException)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    await HubClient.JoinSessionAsync(sessionId);
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    snapshot = await HubClient.RequestSnapshotAsync(sessionId);
+                }
+
+                if (_disposed)
+                {
+                    return;
+                }
+
+                ApplySnapshot(snapshot);
+            }
+        }
+        catch (Exception)
+        {
+            if (!_disposed)
+            {
+                _localError = HubClient.LastError ?? "Impossible de charger le tableau de bord de la session.";
+            }
+        }
+        finally
+        {
+            if (!_disposed)
+            {
+                _isBusy = false;
+            }
+        }
+    }
+
+    private async Task LoadDebriefingAsync()
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(_loadedSessionId))
+        {
+            return;
+        }
+
+        _isBusy = true;
+        _localError = null;
+
+        try
+        {
+            var debriefing = await HubClient.RequestDebriefingAsync(_loadedSessionId);
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (debriefing is not null)
+            {
+                ApplyDebriefing(debriefing);
+            }
+            else
+            {
+                _statusNotification = "Le débriefing n'est pas encore disponible.";
+            }
+        }
+        catch (Exception)
+        {
+            if (!_disposed)
+            {
+                _localError = HubClient.LastError ?? "Impossible de récupérer le débriefing.";
+            }
+        }
+        finally
+        {
+            if (!_disposed)
+            {
+                _isBusy = false;
+            }
+        }
+    }
+
+    private void ApplySnapshot(GameSnapshotDto snapshot)
+    {
+        _snapshot = snapshot;
+        _phase = snapshot.Phase;
+        _outcome = snapshot.Outcome;
+        _remainingSeconds = snapshot.RemainingSeconds;
+        _players = snapshot.Players.ToList();
+        _clues = snapshot.VisibleClues.ToList();
+        _events = snapshot.RecentEvents.ToList();
+        _debriefing = snapshot.Debriefing;
+        _localError = null;
+    }
+
+    private void ApplyDebriefing(DebriefingDto debriefing)
+    {
+        _debriefing = debriefing;
+        _outcome = debriefing.Outcome;
+        _phase = GamePhase.Terminee;
+
+        foreach (var clue in debriefing.AllClues)
+        {
+            UpsertClue(clue);
+        }
+
+        foreach (var ev in debriefing.Timeline)
+        {
+            UpsertEvent(ev);
+        }
+
+        if (_snapshot is not null)
+        {
+            _snapshot = _snapshot with
+            {
+                Phase = GamePhase.Terminee,
+                Outcome = debriefing.Outcome,
+                Debriefing = debriefing
+            };
+        }
+    }
+
+    private void UpsertClue(ClueDto clue)
+    {
+        var index = _clues.FindIndex(c => string.Equals(c.ClueId, clue.ClueId, StringComparison.Ordinal));
+        if (index >= 0)
+        {
+            _clues[index] = clue;
+        }
+        else
+        {
+            _clues.Add(clue);
+        }
+    }
+
+    private void UpsertEvent(GameEventDto gameEvent)
+    {
+        var index = _events.FindIndex(e => string.Equals(e.EventId, gameEvent.EventId, StringComparison.Ordinal));
+        if (index >= 0)
+        {
+            _events[index] = gameEvent;
+        }
+        else
+        {
+            _events.Add(gameEvent);
+        }
+    }
+
+    private bool IsCurrentSession(string? sessionId) =>
+        !string.IsNullOrWhiteSpace(_loadedSessionId) &&
+        string.Equals(_loadedSessionId, sessionId?.Trim(), StringComparison.Ordinal);
+
+    private void OnHubStatusChanged(HubConnectionStatus status)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (status == HubConnectionStatus.Reconnecting)
+            {
+                _wasReconnecting = true;
+                _statusNotification = "Connexion SignalR interrompue. Tentative de reconnexion...";
+                StateHasChanged();
+                return;
+            }
+
+            if (status == HubConnectionStatus.Connected && _wasReconnecting)
+            {
+                _wasReconnecting = false;
+                _statusNotification = "Connexion SignalR rétablie. Rechargement de l'état de la partie...";
+                StateHasChanged();
+                await RefreshSnapshotAsync();
+                return;
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private void OnSnapshotReceived(GameSnapshotDto snapshot)
+    {
+        if (_disposed || !IsCurrentSession(snapshot.SessionId))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || !IsCurrentSession(snapshot.SessionId))
+            {
+                return;
+            }
+
+            ApplySnapshot(snapshot);
+            _statusNotification = "État de la partie synchronisé depuis le serveur.";
+            StateHasChanged();
+        });
+    }
+
+    private void OnClueReceived(ClueDto clue)
+    {
+        if (_disposed || !IsCurrentSession(clue.SessionId))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || !IsCurrentSession(clue.SessionId))
+            {
+                return;
+            }
+
+            UpsertClue(clue);
+            StateHasChanged();
+        });
+    }
+
+    private void OnEventReceived(GameEventDto gameEvent)
+    {
+        if (_disposed || !IsCurrentSession(gameEvent.SessionId))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || !IsCurrentSession(gameEvent.SessionId))
+            {
+                return;
+            }
+
+            UpsertEvent(gameEvent);
+            StateHasChanged();
+        });
+    }
+
+    private void OnTimerTickReceived(TimerTickDto timerTick)
+    {
+        if (_disposed || !IsCurrentSession(timerTick.SessionId))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || !IsCurrentSession(timerTick.SessionId))
+            {
+                return;
+            }
+
+            _phase = timerTick.Phase;
+            _remainingSeconds = timerTick.RemainingSeconds;
+            StateHasChanged();
+        });
+    }
+
+    private void OnPhaseChangedReceived(string sessionId, GamePhase newPhase)
+    {
+        if (_disposed || !IsCurrentSession(sessionId))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || !IsCurrentSession(sessionId))
+            {
+                return;
+            }
+
+            _phase = newPhase;
+            if (_snapshot is not null)
+            {
+                _snapshot = _snapshot with { Phase = newPhase };
+            }
+
+            _statusNotification = $"Passage à la phase : {FormatPhase(newPhase)}.";
+            StateHasChanged();
+        });
+    }
+
+    private void OnDebriefingReceived(DebriefingDto debriefing)
+    {
+        if (_disposed || !IsCurrentSession(debriefing.SessionId))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || !IsCurrentSession(debriefing.SessionId))
+            {
+                return;
+            }
+
+            ApplyDebriefing(debriefing);
+            _statusNotification = "Débriefing final reçu.";
+            StateHasChanged();
+        });
+    }
+
+    private void OnSessionErrorReceived(string sessionId, string message)
+    {
+        if (_disposed || !IsCurrentSession(sessionId))
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed || !IsCurrentSession(sessionId))
+            {
+                return;
+            }
+
+            _localError = message;
+            StateHasChanged();
+        });
+    }
+
+    private static string FormatPhase(GamePhase phase) => phase switch
+    {
+        GamePhase.Lobby => "Lobby",
+        GamePhase.Briefing => "Briefing",
+        GamePhase.Enquete => "Enquête",
+        GamePhase.Deliberation => "Délibération",
+        GamePhase.Terminee => "Terminée",
+        _ => phase.ToString()
+    };
+
+    private static string GetPhaseBadgeClass(GamePhase phase) => phase switch
+    {
+        GamePhase.Lobby => "bg-primary",
+        GamePhase.Briefing => "bg-info text-dark",
+        GamePhase.Enquete => "bg-warning text-dark",
+        GamePhase.Deliberation => "bg-danger",
+        GamePhase.Terminee => "bg-secondary",
+        _ => "bg-secondary"
+    };
+
+    private static string FormatOutcome(GameOutcome outcome) => outcome switch
+    {
+        GameOutcome.EnCours => "En cours",
+        GameOutcome.VictoireEnqueteurs => "Victoire des Enquêteurs",
+        GameOutcome.VictoireAgentDouble => "Victoire de l'Agent Double",
+        GameOutcome.TempsEcoule => "Temps écoulé",
+        _ => outcome.ToString()
+    };
+
+    private static string GetOutcomeBadgeClass(GameOutcome outcome) => outcome switch
+    {
+        GameOutcome.VictoireEnqueteurs => "bg-success",
+        GameOutcome.VictoireAgentDouble => "bg-danger",
+        GameOutcome.TempsEcoule => "bg-warning text-dark",
+        _ => "bg-secondary"
+    };
+
+    private static string FormatRole(GameRole role) => role switch
+    {
+        GameRole.Enqueteur => "Enquêteur",
+        GameRole.Analyste => "Analyste",
+        GameRole.AgentDouble => "Agent Double",
+        GameRole.MaitreDuJeu => "Maître du Jeu",
+        _ => role.ToString()
+    };
+
+    private static string GetRoleBadgeClass(GameRole role) => role switch
+    {
+        GameRole.Enqueteur => "bg-primary",
+        GameRole.Analyste => "bg-info text-dark",
+        GameRole.AgentDouble => "bg-danger",
+        GameRole.MaitreDuJeu => "bg-dark text-warning border border-warning",
+        _ => "bg-secondary"
+    };
+
+    private static string FormatHabilitation(HabilitationLevel habilitation) => habilitation switch
+    {
+        HabilitationLevel.Public => "Public",
+        HabilitationLevel.Confidentiel => "Confidentiel",
+        HabilitationLevel.Secret => "Secret",
+        HabilitationLevel.TopSecret => "Top Secret",
+        _ => habilitation.ToString()
+    };
+
+    private static string FormatAction(ActionType action) => action switch
+    {
+        ActionType.Inspecter => "Inspecter",
+        ActionType.TransmettreIndice => "Transmettre un indice",
+        ActionType.Accuser => "Accuser",
+        ActionType.Saboter => "Saboter",
+        _ => action.ToString()
+    };
+
+    private static string FormatConnectionStatus(HubConnectionStatus status) => status switch
+    {
+        HubConnectionStatus.Connected => "Connecté",
+        HubConnectionStatus.Connecting => "Connexion...",
+        HubConnectionStatus.Reconnecting => "Reconnexion...",
+        HubConnectionStatus.Disconnected => "Déconnecté",
+        _ => status.ToString()
+    };
+
+    private static string GetStatusBadgeClass(HubConnectionStatus status) => status switch
+    {
+        HubConnectionStatus.Connected => "bg-success",
+        HubConnectionStatus.Connecting => "bg-warning text-dark",
+        HubConnectionStatus.Reconnecting => "bg-warning text-dark",
+        HubConnectionStatus.Disconnected => "bg-secondary",
+        _ => "bg-secondary"
+    };
+
+    public void Dispose()
+    {
+        _disposed = true;
+        HubClient.StatusChanged -= OnHubStatusChanged;
+        HubClient.SnapshotReceived -= OnSnapshotReceived;
+        HubClient.ClueReceived -= OnClueReceived;
+        HubClient.EventReceived -= OnEventReceived;
+        HubClient.TimerTickReceived -= OnTimerTickReceived;
+        HubClient.PhaseChangedReceived -= OnPhaseChangedReceived;
+        HubClient.DebriefingReceived -= OnDebriefingReceived;
+        HubClient.SessionErrorReceived -= OnSessionErrorReceived;
+    }
+}
