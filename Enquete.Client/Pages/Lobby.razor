@@ -1,6 +1,7 @@
 @page "/lobby"
 @attribute [Authorize]
 @implements IDisposable
+@using Microsoft.AspNetCore.SignalR
 @inject EnqueteHubClient HubClient
 @inject NavigationManager NavigationManager
 
@@ -276,6 +277,9 @@
 @code {
     private bool _isBusy;
     private bool _disposed;
+    private bool _isRefreshing;
+    private bool _resyncRequestedDuringRefresh;
+    private bool _needsResyncOnConnect;
     private string? _localError;
     private string? _statusNotification;
     private string? _selectedScenarioId;
@@ -292,6 +296,7 @@
     protected override async Task OnInitializedAsync()
     {
         HubClient.StatusChanged += OnHubStatusChanged;
+        HubClient.Reconnected += OnHubReconnected;
         HubClient.LobbyStateReceived += OnLobbyStateReceived;
         HubClient.PhaseChangedReceived += OnPhaseChangedReceived;
         HubClient.SnapshotReceived += OnSnapshotReceived;
@@ -307,6 +312,7 @@
             return;
         }
 
+        _needsResyncOnConnect = false;
         _isBusy = true;
         _localError = null;
 
@@ -320,6 +326,10 @@
             if (HubClient.Status == HubConnectionStatus.Connected)
             {
                 await LoadLobbyDataCoreAsync();
+                if (!_disposed && _currentLobby is not null)
+                {
+                    await RejoinCurrentLobbyAsync();
+                }
             }
         }
         catch (Exception)
@@ -519,15 +529,147 @@
             return;
         }
 
-        _ = InvokeAsync(() =>
+        _ = InvokeAsync(async () =>
         {
             if (_disposed)
             {
                 return;
             }
 
+            if (status == HubConnectionStatus.Disconnected)
+            {
+                _needsResyncOnConnect = true;
+                StateHasChanged();
+                return;
+            }
+
+            if (status == HubConnectionStatus.Connected && _needsResyncOnConnect)
+            {
+                _needsResyncOnConnect = false;
+                await ResynchronizeAfterReconnectAsync();
+                return;
+            }
+
             StateHasChanged();
         });
+    }
+
+    private void OnHubReconnected(string? connectionId)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _needsResyncOnConnect = false;
+            await ResynchronizeAfterReconnectAsync();
+        });
+    }
+
+    private async Task ResynchronizeAfterReconnectAsync()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (_isRefreshing)
+        {
+            _resyncRequestedDuringRefresh = true;
+            return;
+        }
+
+        _isRefreshing = true;
+        _isBusy = true;
+        _localError = null;
+
+        try
+        {
+            do
+            {
+                _resyncRequestedDuringRefresh = false;
+                _needsResyncOnConnect = false;
+
+                if (HubClient.Status != HubConnectionStatus.Connected)
+                {
+                    break;
+                }
+
+                await LoadLobbyDataCoreAsync();
+                if (_disposed)
+                {
+                    return;
+                }
+
+                if (_currentLobby is not null)
+                {
+                    await RejoinCurrentLobbyAsync();
+                }
+                else
+                {
+                    _statusNotification = "Connexion rétablie : liste des parties actualisée.";
+                }
+            }
+            while (_resyncRequestedDuringRefresh && !_disposed);
+        }
+        catch (Exception)
+        {
+            if (!_disposed)
+            {
+                _localError = HubClient.LastError ?? "Impossible de resynchroniser le lobby après reconnexion.";
+            }
+        }
+        finally
+        {
+            _isRefreshing = false;
+            if (!_disposed)
+            {
+                _isBusy = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private async Task RejoinCurrentLobbyAsync()
+    {
+        if (_disposed || _currentLobby is null)
+        {
+            return;
+        }
+
+        var sessionId = _currentLobby.SessionId;
+        try
+        {
+            var rejoined = await HubClient.JoinSessionAsync(sessionId);
+            if (_disposed)
+            {
+                return;
+            }
+
+            _currentLobby = rejoined;
+            UpdateSessionSummaryFromLobby(rejoined);
+            _statusNotification = $"Connexion rétablie : salle d'attente {rejoined.SessionId} resynchronisée.";
+
+            if (rejoined.Phase != GamePhase.Lobby)
+            {
+                NavigateToGame(rejoined.SessionId);
+            }
+        }
+        catch (HubException)
+        {
+            if (!_disposed)
+            {
+                _currentLobby = null;
+                _localError = HubClient.LastError ?? $"La salle d'attente {sessionId} n'est plus disponible.";
+            }
+        }
     }
 
     private void OnLobbyStateReceived(SessionLobbyStateDto lobbyState)
@@ -726,6 +868,7 @@
     {
         _disposed = true;
         HubClient.StatusChanged -= OnHubStatusChanged;
+        HubClient.Reconnected -= OnHubReconnected;
         HubClient.LobbyStateReceived -= OnLobbyStateReceived;
         HubClient.PhaseChangedReceived -= OnPhaseChangedReceived;
         HubClient.SnapshotReceived -= OnSnapshotReceived;

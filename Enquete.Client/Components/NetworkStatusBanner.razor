@@ -1,0 +1,151 @@
+@implements IDisposable
+@inject EnqueteHubClient HubClient
+@inject NavigationManager NavigationManager
+
+@if (HubClient.RequiresReauthentication)
+{
+    <div class="alert alert-warning py-2 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2" role="alert">
+        <div>
+            <strong>Session Keycloak expirée.</strong> Reconnectez-vous pour rétablir la liaison temps réel.
+        </div>
+        <button type="button"
+                class="btn btn-sm btn-warning"
+                @onclick="RedirectToKeycloak">
+            Se reconnecter (Keycloak)
+        </button>
+    </div>
+}
+else
+{
+    switch (HubClient.Status)
+    {
+        case HubConnectionStatus.Connected:
+            <div class="alert alert-success py-2 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2" role="status">
+                <span>Connexion temps réel active</span>
+                @if (HubClient.TokenExpiresAtUtc is { } expiresAtUtc)
+                {
+                    <span class="small">Jeton valide jusqu'à @expiresAtUtc.ToLocalTime().ToString("HH:mm")</span>
+                }
+            </div>
+            break;
+
+        case HubConnectionStatus.Connecting:
+            <div class="alert alert-info py-2 mb-3" role="status">
+                Connexion au serveur temps réel en cours...
+            </div>
+            break;
+
+        case HubConnectionStatus.Reconnecting:
+            <div class="alert alert-warning py-2 mb-3" role="alert">
+                <div>
+                    Connexion interrompue — tentative de reconnexion #@DisplayAttempt
+                    @if (HubClient.NextRetryDelay is { } nextDelay)
+                    {
+                        <span> (prochain essai dans @FormatDelaySeconds(nextDelay)s)</span>
+                    }
+                    ...
+                </div>
+                @if (!string.IsNullOrWhiteSpace(HubClient.LastError))
+                {
+                    <div class="small mt-1">@HubClient.LastError</div>
+                }
+            </div>
+            break;
+
+        case HubConnectionStatus.Disconnected:
+            var hasError = !string.IsNullOrWhiteSpace(HubClient.LastError);
+            <div class="alert @(hasError ? "alert-danger" : "alert-secondary") py-2 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2"
+                 role="@(hasError ? "alert" : "status")">
+                <div>
+                    <span>Déconnecté du serveur temps réel.</span>
+                    @if (hasError)
+                    {
+                        <span class="ms-1">@HubClient.LastError</span>
+                    }
+                </div>
+                <button type="button"
+                        class="btn btn-sm @(hasError ? "btn-outline-danger" : "btn-primary")"
+                        disabled="@_isReconnecting"
+                        @onclick="ReconnectManuallyAsync">
+                    Reconnecter
+                </button>
+            </div>
+            break;
+    }
+}
+
+@code {
+    private bool _disposed;
+    private bool _isReconnecting;
+
+    private int DisplayAttempt => HubClient.ReconnectAttempt > 0 ? HubClient.ReconnectAttempt : 1;
+
+    protected override void OnInitialized()
+    {
+        HubClient.StatusChanged += OnHubStatusChanged;
+        HubClient.StateChanged += OnHubStateChanged;
+    }
+
+    private void OnHubStatusChanged(HubConnectionStatus status)
+    {
+        NotifyStateChanged();
+    }
+
+    private void OnHubStateChanged()
+    {
+        NotifyStateChanged();
+    }
+
+    private void NotifyStateChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (!_disposed)
+            {
+                StateHasChanged();
+            }
+        });
+    }
+
+    private async Task ReconnectManuallyAsync()
+    {
+        if (_disposed || _isReconnecting)
+        {
+            return;
+        }
+
+        _isReconnecting = true;
+        try
+        {
+            await HubClient.ConnectAsync();
+        }
+        catch (Exception)
+        {
+            // L'erreur est enregistrée dans HubClient et affichée via StateChanged.
+        }
+        finally
+        {
+            _isReconnecting = false;
+        }
+    }
+
+    private void RedirectToKeycloak()
+    {
+        NavigationManager.NavigateToLogin("authentication/login");
+    }
+
+    private static int FormatDelaySeconds(TimeSpan delay) =>
+        (int)Math.Max(0, Math.Ceiling(delay.TotalSeconds));
+
+    public void Dispose()
+    {
+        _disposed = true;
+        HubClient.StatusChanged -= OnHubStatusChanged;
+        HubClient.StateChanged -= OnHubStateChanged;
+    }
+}

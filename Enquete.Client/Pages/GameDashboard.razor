@@ -261,7 +261,10 @@ else if (_snapshot is not null)
     private bool _disposed;
     private bool _isBusy;
     private bool _isLoadingInitial = true;
-    private bool _wasReconnecting;
+    private bool _isRefreshing;
+    private bool _resyncRequestedDuringRefresh;
+    private bool _rejoinOnPendingRefresh;
+    private bool _needsResyncOnConnect;
     private string? _loadedSessionId;
     private string? _localError;
     private string? _statusNotification;
@@ -312,6 +315,7 @@ else if (_snapshot is not null)
     protected override void OnInitialized()
     {
         HubClient.StatusChanged += OnHubStatusChanged;
+        HubClient.Reconnected += OnHubReconnected;
         HubClient.SnapshotReceived += OnSnapshotReceived;
         HubClient.ClueReceived += OnClueReceived;
         HubClient.EventReceived += OnEventReceived;
@@ -330,6 +334,7 @@ else if (_snapshot is not null)
         }
 
         _loadedSessionId = normalizedSessionId;
+        _needsResyncOnConnect = false;
         ResetLocalState();
         await LoadDashboardAsync();
     }
@@ -363,11 +368,7 @@ else if (_snapshot is not null)
         }
 
         _isLoadingInitial = true;
-        await RefreshSnapshotCoreAsync(_loadedSessionId);
-        if (!_disposed)
-        {
-            _isLoadingInitial = false;
-        }
+        await RefreshSnapshotCoreAsync();
     }
 
     private async Task RefreshSnapshotAsync()
@@ -377,47 +378,42 @@ else if (_snapshot is not null)
             return;
         }
 
-        await RefreshSnapshotCoreAsync(_loadedSessionId);
+        await RefreshSnapshotCoreAsync(rejoinSession: _needsResyncOnConnect);
     }
 
-    private async Task RefreshSnapshotCoreAsync(string sessionId)
+    private async Task RefreshSnapshotCoreAsync(bool rejoinSession = false)
     {
+        if (_isRefreshing)
+        {
+            _resyncRequestedDuringRefresh = true;
+            _rejoinOnPendingRefresh |= rejoinSession;
+            return;
+        }
+
+        _isRefreshing = true;
         _isBusy = true;
         _localError = null;
+        var shouldRejoin = rejoinSession;
 
         try
         {
-            if (HubClient.Status == HubConnectionStatus.Disconnected)
+            do
             {
-                await HubClient.ConnectAsync();
-            }
-
-            if (_disposed)
-            {
-                return;
-            }
-
-            if (HubClient.Status == HubConnectionStatus.Connected)
-            {
-                GameSnapshotDto snapshot;
-                try
+                var currentSessionId = _loadedSessionId;
+                if (string.IsNullOrWhiteSpace(currentSessionId))
                 {
-                    snapshot = await HubClient.RequestSnapshotAsync(sessionId);
+                    break;
                 }
-                catch (HubException)
+
+                _resyncRequestedDuringRefresh = false;
+                var rejoinThisPass = shouldRejoin || _rejoinOnPendingRefresh;
+                _rejoinOnPendingRefresh = false;
+                shouldRejoin = false;
+                _needsResyncOnConnect = false;
+
+                if (HubClient.Status == HubConnectionStatus.Disconnected)
                 {
-                    if (_disposed)
-                    {
-                        return;
-                    }
-
-                    await HubClient.JoinSessionAsync(sessionId);
-                    if (_disposed)
-                    {
-                        return;
-                    }
-
-                    snapshot = await HubClient.RequestSnapshotAsync(sessionId);
+                    await HubClient.ConnectAsync();
                 }
 
                 if (_disposed)
@@ -425,8 +421,51 @@ else if (_snapshot is not null)
                     return;
                 }
 
-                ApplySnapshot(snapshot);
+                if (HubClient.Status == HubConnectionStatus.Connected)
+                {
+                    GameSnapshotDto snapshot;
+                    if (rejoinThisPass)
+                    {
+                        await HubClient.JoinSessionAsync(currentSessionId);
+                        if (_disposed)
+                        {
+                            return;
+                        }
+
+                        snapshot = await HubClient.RequestSnapshotAsync(currentSessionId);
+                    }
+                    else
+                    {
+                        try
+                        {
+                            snapshot = await HubClient.RequestSnapshotAsync(currentSessionId);
+                        }
+                        catch (HubException)
+                        {
+                            if (_disposed)
+                            {
+                                return;
+                            }
+
+                            await HubClient.JoinSessionAsync(currentSessionId);
+                            if (_disposed)
+                            {
+                                return;
+                            }
+
+                            snapshot = await HubClient.RequestSnapshotAsync(currentSessionId);
+                        }
+                    }
+
+                    if (_disposed || !IsCurrentSession(snapshot.SessionId))
+                    {
+                        return;
+                    }
+
+                    ApplySnapshot(snapshot);
+                }
             }
+            while (_resyncRequestedDuringRefresh && !_disposed);
         }
         catch (Exception)
         {
@@ -437,9 +476,12 @@ else if (_snapshot is not null)
         }
         finally
         {
+            _isRefreshing = false;
             if (!_disposed)
             {
+                _isLoadingInitial = false;
                 _isBusy = false;
+                StateHasChanged();
             }
         }
     }
@@ -588,23 +630,60 @@ else if (_snapshot is not null)
 
             if (status == HubConnectionStatus.Reconnecting)
             {
-                _wasReconnecting = true;
                 _statusNotification = "Connexion SignalR interrompue. Tentative de reconnexion...";
                 StateHasChanged();
                 return;
             }
 
-            if (status == HubConnectionStatus.Connected && _wasReconnecting)
+            if (status == HubConnectionStatus.Disconnected)
             {
-                _wasReconnecting = false;
+                _needsResyncOnConnect = true;
+                StateHasChanged();
+                return;
+            }
+
+            if (status == HubConnectionStatus.Connected && _needsResyncOnConnect)
+            {
+                _needsResyncOnConnect = false;
                 _statusNotification = "Connexion SignalR rétablie. Rechargement de l'état de la partie...";
                 StateHasChanged();
-                await RefreshSnapshotAsync();
+                await ResyncSnapshotAsync();
                 return;
             }
 
             StateHasChanged();
         });
+    }
+
+    private void OnHubReconnected(string? connectionId)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _needsResyncOnConnect = false;
+            _statusNotification = "Connexion SignalR rétablie. Rechargement de l'état de la partie...";
+            StateHasChanged();
+            await ResyncSnapshotAsync();
+        });
+    }
+
+    private Task ResyncSnapshotAsync()
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(_loadedSessionId))
+        {
+            return Task.CompletedTask;
+        }
+
+        return RefreshSnapshotCoreAsync(rejoinSession: true);
     }
 
     private void OnSnapshotReceived(GameSnapshotDto snapshot)
@@ -844,6 +923,7 @@ else if (_snapshot is not null)
     {
         _disposed = true;
         HubClient.StatusChanged -= OnHubStatusChanged;
+        HubClient.Reconnected -= OnHubReconnected;
         HubClient.SnapshotReceived -= OnSnapshotReceived;
         HubClient.ClueReceived -= OnClueReceived;
         HubClient.EventReceived -= OnEventReceived;
