@@ -1,0 +1,328 @@
+@using System.Globalization
+
+@if (Debriefing is not null)
+{
+    <div class="d-flex flex-column gap-3">
+        <div class="card border-secondary">
+            <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <div>
+                    <h2 class="h5 mb-1">@ScenarioDisplayTitle</h2>
+                    <div class="d-flex flex-wrap align-items-center gap-2 small text-muted">
+                        <span>Session : <code>@Debriefing.SessionId</code></span>
+                        <span title="@Debriefing.EndedAtUtc.ToString("O")">
+                            Fin de partie : @Debriefing.EndedAtUtc.ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss", CultureInfo.InvariantCulture)
+                        </span>
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap align-items-center gap-2">
+                    <span class="badge @GameDisplayFormatter.GetOutcomeBadgeClass(Debriefing.Outcome)">
+                        @GameDisplayFormatter.FormatOutcome(Debriefing.Outcome)
+                    </span>
+                    @if (ShowFullScreenLink)
+                    {
+                        <a href="@($"/game/{Uri.EscapeDataString(Debriefing.SessionId)}/debriefing")"
+                           class="btn btn-sm btn-outline-primary">
+                            Plein écran
+                        </a>
+                    }
+                    @if (ShowReturnToDashboardLink)
+                    {
+                        <a href="@($"/game/{Uri.EscapeDataString(Debriefing.SessionId)}")"
+                           class="btn btn-sm btn-outline-primary">
+                            Tableau de bord
+                        </a>
+                    }
+                    <a href="lobby" class="btn btn-sm btn-outline-secondary">
+                        Retour au lobby
+                    </a>
+                </div>
+            </div>
+            <div class="card-body">
+                @if (!string.IsNullOrWhiteSpace(Debriefing.Summary))
+                {
+                    <p class="mb-3" style="white-space: pre-wrap;">@Debriefing.Summary</p>
+                }
+                else
+                {
+                    <p class="text-muted mb-3">Aucun résumé disponible pour cette session.</p>
+                }
+
+                <div class="d-flex flex-wrap gap-2">
+                    <span class="badge bg-primary">
+                        @Debriefing.Players.Count @(Debriefing.Players.Count > 1 ? "participants" : "participant")
+                    </span>
+                    <span class="badge bg-info text-dark">
+                        @Debriefing.AllClues.Count @(Debriefing.AllClues.Count > 1 ? "indices" : "indice")
+                    </span>
+                    <span class="badge bg-secondary">
+                        @Debriefing.Timeline.Count @(Debriefing.Timeline.Count > 1 ? "événements" : "événement")
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <span class="fw-semibold">Révélation des rôles</span>
+                <span class="badge bg-secondary">@Debriefing.Players.Count</span>
+            </div>
+            <div class="card-body">
+                @if (Debriefing.Players.Count == 0)
+                {
+                    <p class="text-muted mb-0">Aucun participant recensé dans le bilan.</p>
+                }
+                else
+                {
+                    <div class="table-responsive">
+                        <table class="table table-sm table-bordered align-middle mb-0">
+                            <thead>
+                                <tr>
+                                    <th>Participant</th>
+                                    <th>Rôle révélé</th>
+                                    <th>Habilitation</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var player in Debriefing.Players)
+                                {
+                                    var isCurrentUser = !string.IsNullOrWhiteSpace(CurrentUserId) &&
+                                                        string.Equals(player.UserId, CurrentUserId.Trim(), StringComparison.Ordinal);
+                                    <tr>
+                                        <td>
+                                            <div class="d-flex flex-wrap align-items-center gap-2">
+                                                <span>@player.DisplayName</span>
+                                                @if (isCurrentUser)
+                                                {
+                                                    <span class="badge bg-light text-dark border">Vous</span>
+                                                }
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <span class="badge @GameDisplayFormatter.GetRoleBadgeClass(player.Role)">
+                                                @GameDisplayFormatter.FormatRole(player.Role)
+                                            </span>
+                                        </td>
+                                        <td>
+                                            <span class="badge @GameDisplayFormatter.GetHabilitationBadgeClass(player.Habilitation)">
+                                                @GameDisplayFormatter.FormatHabilitation(player.Habilitation)
+                                            </span>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </div>
+
+        <div class="row g-3">
+            <div class="col-lg-6">
+                <div class="card h-100">
+                    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                        <span class="fw-semibold">Chronologie complète</span>
+                        <span class="badge bg-secondary">@FilteredTimeline.Count / @Debriefing.Timeline.Count</span>
+                    </div>
+                    <div class="card-body d-flex flex-column gap-3">
+                        <div class="row g-2 align-items-end">
+                            <div class="col-sm-7">
+                                <label for="debriefingPhaseFilter" class="form-label small text-muted mb-1">
+                                    Filtrer par phase
+                                </label>
+                                <select id="debriefingPhaseFilter"
+                                        class="form-select form-select-sm"
+                                        @bind="_selectedPhaseFilter">
+                                    <option value="">Toutes</option>
+                                    @foreach (var phase in Enum.GetValues<GamePhase>())
+                                    {
+                                        <option value="@phase">@GameDisplayFormatter.FormatPhase(phase)</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="col-sm-5 d-grid">
+                                <button type="button"
+                                        class="btn btn-sm btn-outline-secondary"
+                                        aria-pressed="@_timelineDescending"
+                                        @onclick="ToggleTimelineOrder">
+                                    Ordre : @(_timelineDescending ? "Descendant" : "Ascendant")
+                                </button>
+                            </div>
+                        </div>
+
+                        @if (Debriefing.Timeline.Count == 0)
+                        {
+                            <p class="text-muted mb-0">Aucun événement enregistré pour cette partie.</p>
+                        }
+                        else if (FilteredTimeline.Count == 0)
+                        {
+                            <p class="text-muted mb-0">Aucun événement ne correspond à la phase sélectionnée.</p>
+                        }
+                        else
+                        {
+                            <ul class="list-group list-group-flush overflow-auto" style="max-height: 32rem;">
+                                @foreach (var gameEvent in FilteredTimeline)
+                                {
+                                    <li class="list-group-item px-0">
+                                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
+                                            <div class="d-flex flex-wrap align-items-center gap-1">
+                                                <span class="badge @GameDisplayFormatter.GetPhaseBadgeClass(gameEvent.Phase)">
+                                                    @GameDisplayFormatter.FormatPhase(gameEvent.Phase)
+                                                </span>
+                                                @if (!string.IsNullOrWhiteSpace(gameEvent.Category))
+                                                {
+                                                    <span class="badge bg-light text-dark border">
+                                                        @gameEvent.Category
+                                                    </span>
+                                                }
+                                            </div>
+                                            <small class="text-muted font-monospace" title="@gameEvent.OccurredAtUtc.ToString("O")">
+                                                @gameEvent.OccurredAtUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                                            </small>
+                                        </div>
+                                        <div class="small">@gameEvent.Message</div>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-lg-6">
+                <div class="card h-100">
+                    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+                        <span class="fw-semibold">Tous les indices de la partie</span>
+                        <span class="badge bg-secondary">@Debriefing.AllClues.Count</span>
+                    </div>
+                    <div class="card-body">
+                        @if (Debriefing.AllClues.Count == 0)
+                        {
+                            <p class="text-muted mb-0">Aucun indice enregistré pour cette partie.</p>
+                        }
+                        else
+                        {
+                            <div class="d-flex flex-column gap-2 overflow-auto" style="max-height: 36rem;">
+                                @foreach (var clue in OrderedClues)
+                                {
+                                    var senderName = ResolvePlayerDisplayName(clue.SharedByUserId);
+                                    <article class="border rounded p-3 bg-light-subtle">
+                                        <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-2">
+                                            <h3 class="h6 mb-0">@clue.Title</h3>
+                                            <div class="d-flex flex-wrap align-items-center gap-1">
+                                                <ConfidentialityBadge Level="clue.Confidentiality" />
+                                                <span class="badge @GameDisplayFormatter.GetHabilitationBadgeClass(clue.RequiredHabilitation)"
+                                                      title="Habilitation minimale requise">
+                                                    Hab. @GameDisplayFormatter.FormatHabilitation(clue.RequiredHabilitation)
+                                                </span>
+                                            </div>
+                                        </div>
+
+                                        <p class="mb-2" style="white-space: pre-wrap;">@clue.Content</p>
+
+                                        <div class="d-flex flex-wrap align-items-center gap-3 small text-muted">
+                                            <span class="font-monospace" title="@clue.DiscoveredAtUtc.ToString("O")">
+                                                @clue.DiscoveredAtUtc.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                                            </span>
+
+                                            @if (!string.IsNullOrWhiteSpace(clue.SourceTargetId))
+                                            {
+                                                <span>
+                                                    Source : <code>@clue.SourceTargetId</code>
+                                                </span>
+                                            }
+
+                                            @if (!string.IsNullOrWhiteSpace(senderName))
+                                            {
+                                                <span>
+                                                    Transmis par <strong>@senderName</strong>
+                                                </span>
+                                            }
+                                        </div>
+                                    </article>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private string? _lastSessionId;
+    private string _selectedPhaseFilter = string.Empty;
+    private bool _timelineDescending;
+
+    [Parameter, EditorRequired]
+    public DebriefingDto Debriefing { get; set; } = default!;
+
+    [Parameter]
+    public string? CurrentUserId { get; set; }
+
+    [Parameter]
+    public bool ShowReturnToDashboardLink { get; set; }
+
+    [Parameter]
+    public bool ShowFullScreenLink { get; set; }
+
+    private string ScenarioDisplayTitle =>
+        !string.IsNullOrWhiteSpace(Debriefing.ScenarioTitle)
+            ? Debriefing.ScenarioTitle
+            : Debriefing.ScenarioId;
+
+    private IReadOnlyList<GameEventDto> FilteredTimeline
+    {
+        get
+        {
+            IEnumerable<GameEventDto> query = Debriefing.Timeline;
+
+            if (!string.IsNullOrWhiteSpace(_selectedPhaseFilter) &&
+                Enum.TryParse<GamePhase>(_selectedPhaseFilter, out var phaseFilter))
+            {
+                query = query.Where(e => e.Phase == phaseFilter);
+            }
+
+            return _timelineDescending
+                ? query.OrderByDescending(e => e.OccurredAtUtc).ToList()
+                : query.OrderBy(e => e.OccurredAtUtc).ToList();
+        }
+    }
+
+    private IEnumerable<ClueDto> OrderedClues =>
+        Debriefing.AllClues.OrderBy(c => c.DiscoveredAtUtc);
+
+    protected override void OnParametersSet()
+    {
+        if (Debriefing is null)
+        {
+            return;
+        }
+
+        if (!string.Equals(_lastSessionId, Debriefing.SessionId, StringComparison.Ordinal))
+        {
+            _lastSessionId = Debriefing.SessionId;
+            _selectedPhaseFilter = string.Empty;
+            _timelineDescending = false;
+        }
+    }
+
+    private void ToggleTimelineOrder()
+    {
+        _timelineDescending = !_timelineDescending;
+    }
+
+    private string? ResolvePlayerDisplayName(string? userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return null;
+        }
+
+        var normalized = userId.Trim();
+        var player = Debriefing.Players.FirstOrDefault(p =>
+            string.Equals(p.UserId, normalized, StringComparison.Ordinal));
+
+        return player?.DisplayName ?? normalized;
+    }
+}
