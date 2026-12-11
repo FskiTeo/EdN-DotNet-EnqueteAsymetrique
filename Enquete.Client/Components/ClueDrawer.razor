@@ -1,0 +1,203 @@
+<div class="card h-100">
+    <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
+        <span class="fw-semibold">Tiroir d'indices</span>
+        <span class="badge bg-secondary">@FilteredClues.Count / @Clues.Count</span>
+    </div>
+    <div class="card-body d-flex flex-column gap-3">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-5">
+                <label for="clueConfidentialityFilter" class="form-label small text-muted mb-1">
+                    Confidentialité
+                </label>
+                <select id="clueConfidentialityFilter"
+                        class="form-select form-select-sm"
+                        @bind="_selectedLevelFilter">
+                    <option value="">Tous les niveaux</option>
+                    @foreach (var level in Enum.GetValues<ConfidentialityLevel>())
+                    {
+                        <option value="@level">@FormatConfidentiality(level)</option>
+                    }
+                </select>
+            </div>
+            <div class="col-md-7">
+                <label for="clueSearchInput" class="form-label small text-muted mb-1">
+                    Recherche
+                </label>
+                <div class="input-group input-group-sm">
+                    <input id="clueSearchInput"
+                           type="search"
+                           class="form-control"
+                           placeholder="Titre, contenu, source, expéditeur..."
+                           @bind="_searchText"
+                           @bind:event="oninput" />
+                    @if (HasActiveFilters)
+                    {
+                        <button type="button"
+                                class="btn btn-outline-secondary"
+                                title="Réinitialiser les filtres"
+                                @onclick="ClearFilters">
+                            Effacer
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+
+        @if (Clues.Count == 0)
+        {
+            <p class="text-muted mb-0">Aucun indice reçu pour le moment.</p>
+        }
+        else if (FilteredClues.Count == 0)
+        {
+            <p class="text-muted mb-0">Aucun indice ne correspond aux filtres sélectionnés.</p>
+        }
+        else
+        {
+            <div class="d-flex flex-column gap-2 overflow-auto" style="max-height: 32rem;">
+                @foreach (var clue in FilteredClues)
+                {
+                    var senderName = ResolveSenderName(clue.SharedByUserId);
+                    <article class="border rounded p-3 bg-light-subtle">
+                        <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-2">
+                            <h3 class="h6 mb-0">@clue.Title</h3>
+                            <div class="d-flex flex-wrap align-items-center gap-1">
+                                <ConfidentialityBadge Level="@clue.Confidentiality" />
+                                <span class="badge @GetHabilitationBadgeClass(clue.RequiredHabilitation)"
+                                      title="Habilitation minimale requise">
+                                    Hab. @FormatHabilitation(clue.RequiredHabilitation)
+                                </span>
+                            </div>
+                        </div>
+
+                        <p class="mb-2" style="white-space: pre-wrap;">@clue.Content</p>
+
+                        <div class="d-flex flex-wrap align-items-center gap-3 small text-muted">
+                            <span title="@clue.DiscoveredAtUtc.ToString("O")">
+                                Reçu à @clue.DiscoveredAtUtc.ToLocalTime().ToString("HH:mm:ss")
+                            </span>
+
+                            @if (!string.IsNullOrWhiteSpace(clue.SourceTargetId))
+                            {
+                                <span>
+                                    Source : <code>@clue.SourceTargetId</code>
+                                </span>
+                            }
+
+                            @if (!string.IsNullOrWhiteSpace(senderName))
+                            {
+                                <span>
+                                    Transmis par : <strong>@senderName</strong>
+                                </span>
+                            }
+                        </div>
+                    </article>
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private string _selectedLevelFilter = string.Empty;
+    private string _searchText = string.Empty;
+
+    [Parameter]
+    public IReadOnlyList<ClueDto> Clues { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<PlayerPublicDto> Players { get; set; } = [];
+
+    private bool HasActiveFilters =>
+        !string.IsNullOrWhiteSpace(_selectedLevelFilter) || !string.IsNullOrWhiteSpace(_searchText);
+
+    private IReadOnlyList<ClueDto> FilteredClues
+    {
+        get
+        {
+            IEnumerable<ClueDto> query = Clues;
+
+            if (!string.IsNullOrWhiteSpace(_selectedLevelFilter) &&
+                Enum.TryParse<ConfidentialityLevel>(_selectedLevelFilter, out var levelFilter))
+            {
+                query = query.Where(c => c.Confidentiality == levelFilter);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_searchText))
+            {
+                var term = _searchText.Trim();
+                query = query.Where(c => MatchesSearch(c, term));
+            }
+
+            return query
+                .OrderByDescending(c => c.DiscoveredAtUtc)
+                .ToList();
+        }
+    }
+
+    private bool MatchesSearch(ClueDto clue, string term)
+    {
+        if (clue.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            clue.Content.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            clue.ClueId.Contains(term, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(clue.SourceTargetId) &&
+            clue.SourceTargetId.Contains(term, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var senderName = ResolveSenderName(clue.SharedByUserId);
+        return !string.IsNullOrWhiteSpace(senderName) &&
+               senderName.Contains(term, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string? ResolveSenderName(string? sharedByUserId)
+    {
+        if (string.IsNullOrWhiteSpace(sharedByUserId))
+        {
+            return null;
+        }
+
+        var player = Players.FirstOrDefault(p =>
+            string.Equals(p.UserId, sharedByUserId, StringComparison.Ordinal));
+
+        return player?.DisplayName ?? sharedByUserId;
+    }
+
+    private void ClearFilters()
+    {
+        _selectedLevelFilter = string.Empty;
+        _searchText = string.Empty;
+    }
+
+    private static string FormatConfidentiality(ConfidentialityLevel level) => level switch
+    {
+        ConfidentialityLevel.Public => "Public",
+        ConfidentialityLevel.Restreint => "Restreint",
+        ConfidentialityLevel.Confidentiel => "Confidentiel",
+        ConfidentialityLevel.SecretCamp => "Secret de camp",
+        ConfidentialityLevel.MaitreDuJeu => "Maître du Jeu",
+        _ => level.ToString()
+    };
+
+    private static string FormatHabilitation(HabilitationLevel habilitation) => habilitation switch
+    {
+        HabilitationLevel.Public => "Public",
+        HabilitationLevel.Confidentiel => "Confidentiel",
+        HabilitationLevel.Secret => "Secret",
+        HabilitationLevel.TopSecret => "Top Secret",
+        _ => habilitation.ToString()
+    };
+
+    private static string GetHabilitationBadgeClass(HabilitationLevel habilitation) => habilitation switch
+    {
+        HabilitationLevel.Public => "bg-secondary",
+        HabilitationLevel.Confidentiel => "bg-primary",
+        HabilitationLevel.Secret => "bg-warning text-dark",
+        HabilitationLevel.TopSecret => "bg-danger",
+        _ => "bg-secondary"
+    };
+}

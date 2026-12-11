@@ -2,6 +2,7 @@
 @attribute [Authorize]
 @implements IDisposable
 @inject EnqueteHubClient HubClient
+@inject NavigationManager NavigationManager
 
 <PageTitle>Lobby - Enquête Asymétrique</PageTitle>
 
@@ -107,6 +108,16 @@
                         </span>
                     </NotAuthorized>
                 </AuthorizeView>
+
+                @if (_currentLobby.Phase != GamePhase.Lobby)
+                {
+                    <button type="button"
+                            class="btn btn-primary"
+                            disabled="@_isBusy"
+                            @onclick="() => NavigateToGame(_currentLobby.SessionId)">
+                        Tableau de bord
+                    </button>
+                }
 
                 <button type="button"
                         class="btn btn-outline-danger"
@@ -230,12 +241,28 @@
                                 </td>
                                 <td>@session.PlayerCount / @session.MaxPlayers</td>
                                 <td class="text-end">
-                                    <button type="button"
-                                            class="btn btn-sm btn-primary"
-                                            disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected || session.Phase != GamePhase.Lobby || _currentLobby is not null)"
-                                            @onclick="() => JoinSessionAsync(session.SessionId)">
-                                        Rejoindre
-                                    </button>
+                                    @if (session.Phase == GamePhase.Lobby)
+                                    {
+                                        <button type="button"
+                                                class="btn btn-sm btn-primary"
+                                                disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected || _currentLobby is not null)"
+                                                @onclick="() => JoinSessionAsync(session.SessionId)">
+                                            Rejoindre
+                                        </button>
+                                    }
+                                    else if (session.Phase != GamePhase.Terminee)
+                                    {
+                                        <button type="button"
+                                                class="btn btn-sm btn-outline-primary"
+                                                disabled="@_isBusy"
+                                                @onclick="() => NavigateToGame(session.SessionId)">
+                                            Rejoindre la partie
+                                        </button>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted small">Terminée</span>
+                                    }
                                 </td>
                             </tr>
                         }
@@ -252,6 +279,7 @@
     private string? _localError;
     private string? _statusNotification;
     private string? _selectedScenarioId;
+    private string? _navigatedSessionId;
     private IReadOnlyList<ScenarioSummaryDto> _scenarios = [];
     private List<SessionSummaryDto> _sessions = [];
     private SessionLobbyStateDto? _currentLobby;
@@ -403,6 +431,11 @@
             _currentLobby = joined;
             _statusNotification = $"Vous avez rejoint la partie {joined.SessionId}.";
             UpdateSessionSummaryFromLobby(joined);
+
+            if (joined.Phase != GamePhase.Lobby)
+            {
+                NavigateToGame(joined.SessionId);
+            }
         }
         catch (Exception)
         {
@@ -535,13 +568,23 @@
                 return;
             }
 
-            if (_currentLobby is not null && string.Equals(_currentLobby.SessionId, sessionId, StringComparison.Ordinal))
+            var isCurrentLobbySession = _currentLobby is not null &&
+                                        string.Equals(_currentLobby.SessionId, sessionId, StringComparison.Ordinal);
+
+            if (isCurrentLobbySession)
             {
-                _currentLobby = _currentLobby with { Phase = newPhase };
+                _currentLobby = _currentLobby! with { Phase = newPhase };
             }
 
             UpdateSessionPhase(sessionId, newPhase);
             _statusNotification = $"Session {sessionId} : passage à la phase {newPhase}.";
+
+            if (isCurrentLobbySession && newPhase != GamePhase.Lobby)
+            {
+                NavigateToGame(sessionId);
+                return;
+            }
+
             StateHasChanged();
         });
     }
@@ -560,6 +603,9 @@
                 return;
             }
 
+            var isCurrentOrUnsetLobby = _currentLobby is null ||
+                                        string.Equals(_currentLobby.SessionId, snapshot.SessionId, StringComparison.Ordinal);
+
             if (_currentLobby is not null && string.Equals(_currentLobby.SessionId, snapshot.SessionId, StringComparison.Ordinal))
             {
                 _currentLobby = _currentLobby with
@@ -571,8 +617,32 @@
 
             UpdateSessionPhase(snapshot.SessionId, snapshot.Phase);
             _statusNotification = $"Session {snapshot.SessionId} : snapshot reçu (phase {snapshot.Phase}).";
+
+            if (isCurrentOrUnsetLobby && snapshot.Phase != GamePhase.Lobby)
+            {
+                NavigateToGame(snapshot.SessionId);
+                return;
+            }
+
             StateHasChanged();
         });
+    }
+
+    private void NavigateToGame(string sessionId)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(sessionId))
+        {
+            return;
+        }
+
+        var normalizedSessionId = sessionId.Trim();
+        if (string.Equals(_navigatedSessionId, normalizedSessionId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _navigatedSessionId = normalizedSessionId;
+        NavigationManager.NavigateTo($"/game/{Uri.EscapeDataString(normalizedSessionId)}");
     }
 
     private void OnSessionErrorReceived(string sessionId, string message)

@@ -68,6 +68,14 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
 
     public event Action<GameSnapshotDto>? SnapshotReceived;
 
+    public event Action<ClueDto>? ClueReceived;
+
+    public event Action<GameEventDto>? EventReceived;
+
+    public event Action<TimerTickDto>? TimerTickReceived;
+
+    public event Action<DebriefingDto>? DebriefingReceived;
+
     public event Action<string, string>? SessionErrorReceived;
 
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
@@ -259,6 +267,108 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
             cancellationToken);
     }
 
+    public Task<GameSnapshotDto> RequestSnapshotAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var normalizedSessionId = sessionId.Trim();
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<GameSnapshotDto>(
+                nameof(IEnqueteHub.RequestSnapshotAsync),
+                normalizedSessionId,
+                cancellationToken),
+            nameof(IEnqueteHub.RequestSnapshotAsync),
+            cancellationToken);
+    }
+
+    public Task<DebriefingDto?> RequestDebriefingAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        var normalizedSessionId = sessionId.Trim();
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<DebriefingDto?>(
+                nameof(IEnqueteHub.RequestDebriefingAsync),
+                normalizedSessionId,
+                cancellationToken),
+            nameof(IEnqueteHub.RequestDebriefingAsync),
+            cancellationToken);
+    }
+
+    public Task<ActionResultDto> InspecterAsync(string sessionId, string targetId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
+
+        var request = new InspectRequest(sessionId.Trim(), targetId.Trim());
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<ActionResultDto>(
+                nameof(IEnqueteHub.InspecterAsync),
+                request,
+                cancellationToken),
+            nameof(IEnqueteHub.InspecterAsync),
+            cancellationToken);
+    }
+
+    public Task<ActionResultDto> TransmettreIndiceAsync(
+        string sessionId,
+        string clueId,
+        string targetUserId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clueId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetUserId);
+
+        var request = new TransmitClueRequest(sessionId.Trim(), clueId.Trim(), targetUserId.Trim());
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<ActionResultDto>(
+                nameof(IEnqueteHub.TransmettreIndiceAsync),
+                request,
+                cancellationToken),
+            nameof(IEnqueteHub.TransmettreIndiceAsync),
+            cancellationToken);
+    }
+
+    public Task<ActionResultDto> AccuserAsync(
+        string sessionId,
+        string suspectId,
+        string? motive = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(suspectId);
+
+        var normalizedMotive = string.IsNullOrWhiteSpace(motive) ? null : motive.Trim();
+        var request = new AccuseRequest(sessionId.Trim(), suspectId.Trim(), normalizedMotive);
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<ActionResultDto>(
+                nameof(IEnqueteHub.AccuserAsync),
+                request,
+                cancellationToken),
+            nameof(IEnqueteHub.AccuserAsync),
+            cancellationToken);
+    }
+
+    public Task<ActionResultDto> SaboterAsync(string sessionId, string targetId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetId);
+
+        var request = new SabotageRequest(sessionId.Trim(), targetId.Trim());
+
+        return InvokeHubAsync(
+            connection => connection.InvokeAsync<ActionResultDto>(
+                nameof(IEnqueteHub.SaboterAsync),
+                request,
+                cancellationToken),
+            nameof(IEnqueteHub.SaboterAsync),
+            cancellationToken);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -333,6 +443,46 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
                 if (Volatile.Read(ref _disposed) == 0)
                 {
                     SnapshotReceived?.Invoke(snapshot);
+                }
+            }));
+
+        _hubSubscriptions.Add(connection.On<ClueDto>(
+            nameof(IEnqueteClient.ReceiveClue),
+            clue =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    ClueReceived?.Invoke(clue);
+                }
+            }));
+
+        _hubSubscriptions.Add(connection.On<GameEventDto>(
+            nameof(IEnqueteClient.ReceiveEvent),
+            gameEvent =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    EventReceived?.Invoke(gameEvent);
+                }
+            }));
+
+        _hubSubscriptions.Add(connection.On<TimerTickDto>(
+            nameof(IEnqueteClient.ReceiveTimerTick),
+            timerTick =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    TimerTickReceived?.Invoke(timerTick);
+                }
+            }));
+
+        _hubSubscriptions.Add(connection.On<DebriefingDto>(
+            nameof(IEnqueteClient.ReceiveDebriefing),
+            debriefing =>
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                {
+                    DebriefingReceived?.Invoke(debriefing);
                 }
             }));
 
