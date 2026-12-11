@@ -13,11 +13,11 @@
         </h1>
         <div class="d-flex flex-wrap align-items-center gap-2 text-muted small">
             <span>Session : <code>@SessionId</code></span>
-            <span class="badge @GetPhaseBadgeClass(CurrentPhase)">@FormatPhase(CurrentPhase)</span>
+            <span class="badge @GameDisplayFormatter.GetPhaseBadgeClass(CurrentPhase)">@GameDisplayFormatter.FormatPhase(CurrentPhase)</span>
             @if (CurrentOutcome != GameOutcome.EnCours)
             {
-                <span class="badge @GetOutcomeBadgeClass(CurrentOutcome)">
-                    @FormatOutcome(CurrentOutcome)
+                <span class="badge @GameDisplayFormatter.GetOutcomeBadgeClass(CurrentOutcome)">
+                    @GameDisplayFormatter.FormatOutcome(CurrentOutcome)
                 </span>
             }
         </div>
@@ -29,8 +29,8 @@
             <div class="fs-5 fw-bold font-monospace lh-sm">@FormattedRemainingTime</div>
         </div>
 
-        <span class="badge @GetStatusBadgeClass(HubClient.Status)">
-            @FormatConnectionStatus(HubClient.Status)
+        <span class="badge @GameDisplayFormatter.GetConnectionStatusBadgeClass(HubClient.Status)">
+            @GameDisplayFormatter.FormatConnectionStatus(HubClient.Status)
         </span>
 
         @if (HubClient.Status == HubConnectionStatus.Disconnected)
@@ -91,71 +91,36 @@
 }
 else if (_snapshot is not null)
 {
-    @if (CurrentPhase == GamePhase.Terminee || _debriefing is not null)
+    @if (_debriefing is not null)
+    {
+        <div class="mb-3">
+            <DebriefingView Debriefing="_debriefing"
+                            CurrentUserId="@_snapshot.Self.UserId"
+                            ShowReturnToDashboardLink="false"
+                            ShowFullScreenLink="true" />
+        </div>
+    }
+    else if (CurrentPhase == GamePhase.Terminee)
     {
         <div class="card border-secondary mb-3">
             <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
                 <span class="fw-semibold">Débriefing de fin de partie</span>
                 <div class="d-flex align-items-center gap-2">
-                    <span class="badge @GetOutcomeBadgeClass(_debriefing?.Outcome ?? CurrentOutcome)">
-                        @FormatOutcome(_debriefing?.Outcome ?? CurrentOutcome)
+                    <span class="badge @GameDisplayFormatter.GetOutcomeBadgeClass(CurrentOutcome)">
+                        @GameDisplayFormatter.FormatOutcome(CurrentOutcome)
                     </span>
-                    @if (_debriefing is null)
-                    {
-                        <button type="button"
-                                class="btn btn-sm btn-outline-primary"
-                                disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected)"
-                                @onclick="LoadDebriefingAsync">
-                            Charger le débriefing
-                        </button>
-                    }
+                    <button type="button"
+                            class="btn btn-sm btn-outline-primary"
+                            disabled="@(_isBusy || HubClient.Status != HubConnectionStatus.Connected)"
+                            @onclick="LoadDebriefingAsync">
+                        Charger le débriefing
+                    </button>
                 </div>
             </div>
             <div class="card-body">
-                @if (_debriefing is null)
-                {
-                    <p class="text-muted mb-0">
-                        La partie est terminée. Cliquez sur « Charger le débriefing » si le bilan complet ne s'est pas encore affiché.
-                    </p>
-                }
-                else
-                {
-                    <p class="mb-3">@_debriefing.Summary</p>
-
-                    @if (_debriefing.Players.Count > 0)
-                    {
-                        <h2 class="h6">Révélation des rôles</h2>
-                        <div class="table-responsive">
-                            <table class="table table-sm table-bordered align-middle mb-0">
-                                <thead>
-                                    <tr>
-                                        <th>Participant</th>
-                                        <th>Rôle</th>
-                                        <th>Habilitation</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach (var reveal in _debriefing.Players)
-                                    {
-                                        <tr>
-                                            <td>@reveal.DisplayName</td>
-                                            <td>
-                                                <span class="badge @GetRoleBadgeClass(reveal.Role)">
-                                                    @FormatRole(reveal.Role)
-                                                </span>
-                                            </td>
-                                            <td>
-                                                <span class="badge bg-secondary">
-                                                    @FormatHabilitation(reveal.Habilitation)
-                                                </span>
-                                            </td>
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
-                        </div>
-                    }
-                }
+                <p class="text-muted mb-0">
+                    La partie est terminée. Cliquez sur « Charger le débriefing » si le bilan complet ne s'est pas encore affiché.
+                </p>
             </div>
         </div>
     }
@@ -171,15 +136,15 @@ else if (_snapshot is not null)
 
                         <dt class="col-sm-4">Rôle</dt>
                         <dd class="col-sm-8">
-                            <span class="badge @GetRoleBadgeClass(_snapshot.Self.Role)">
-                                @FormatRole(_snapshot.Self.Role)
+                            <span class="badge @GameDisplayFormatter.GetRoleBadgeClass(_snapshot.Self.Role)">
+                                @GameDisplayFormatter.FormatRole(_snapshot.Self.Role)
                             </span>
                         </dd>
 
                         <dt class="col-sm-4">Habilitation</dt>
                         <dd class="col-sm-8">
                             <span class="badge bg-dark">
-                                @FormatHabilitation(_snapshot.Self.Habilitation)
+                                @GameDisplayFormatter.FormatHabilitation(_snapshot.Self.Habilitation)
                             </span>
                         </dd>
 
@@ -194,7 +159,7 @@ else if (_snapshot is not null)
                                 <div class="d-flex flex-wrap gap-1">
                                     @foreach (var action in _snapshot.Self.AllowedActions)
                                     {
-                                        <span class="badge bg-primary">@FormatAction(action)</span>
+                                        <span class="badge bg-primary">@GameDisplayFormatter.FormatAction(action)</span>
                                     }
                                 </div>
                             }
@@ -771,7 +736,7 @@ else if (_snapshot is not null)
             return;
         }
 
-        _ = InvokeAsync(() =>
+        _ = InvokeAsync(async () =>
         {
             if (_disposed || !IsCurrentSession(sessionId))
             {
@@ -784,8 +749,19 @@ else if (_snapshot is not null)
                 _snapshot = _snapshot with { Phase = newPhase };
             }
 
-            _statusNotification = $"Passage à la phase : {FormatPhase(newPhase)}.";
+            _statusNotification = $"Passage à la phase : {GameDisplayFormatter.FormatPhase(newPhase)}.";
             StateHasChanged();
+
+            if (newPhase == GamePhase.Terminee &&
+                _debriefing is null &&
+                HubClient.Status == HubConnectionStatus.Connected)
+            {
+                await LoadDebriefingAsync();
+                if (!_disposed)
+                {
+                    StateHasChanged();
+                }
+            }
         });
     }
 
@@ -827,97 +803,6 @@ else if (_snapshot is not null)
             StateHasChanged();
         });
     }
-
-    private static string FormatPhase(GamePhase phase) => phase switch
-    {
-        GamePhase.Lobby => "Lobby",
-        GamePhase.Briefing => "Briefing",
-        GamePhase.Enquete => "Enquête",
-        GamePhase.Deliberation => "Délibération",
-        GamePhase.Terminee => "Terminée",
-        _ => phase.ToString()
-    };
-
-    private static string GetPhaseBadgeClass(GamePhase phase) => phase switch
-    {
-        GamePhase.Lobby => "bg-primary",
-        GamePhase.Briefing => "bg-info text-dark",
-        GamePhase.Enquete => "bg-warning text-dark",
-        GamePhase.Deliberation => "bg-danger",
-        GamePhase.Terminee => "bg-secondary",
-        _ => "bg-secondary"
-    };
-
-    private static string FormatOutcome(GameOutcome outcome) => outcome switch
-    {
-        GameOutcome.EnCours => "En cours",
-        GameOutcome.VictoireEnqueteurs => "Victoire des Enquêteurs",
-        GameOutcome.VictoireAgentDouble => "Victoire de l'Agent Double",
-        GameOutcome.TempsEcoule => "Temps écoulé",
-        _ => outcome.ToString()
-    };
-
-    private static string GetOutcomeBadgeClass(GameOutcome outcome) => outcome switch
-    {
-        GameOutcome.VictoireEnqueteurs => "bg-success",
-        GameOutcome.VictoireAgentDouble => "bg-danger",
-        GameOutcome.TempsEcoule => "bg-warning text-dark",
-        _ => "bg-secondary"
-    };
-
-    private static string FormatRole(GameRole role) => role switch
-    {
-        GameRole.Enqueteur => "Enquêteur",
-        GameRole.Analyste => "Analyste",
-        GameRole.AgentDouble => "Agent Double",
-        GameRole.MaitreDuJeu => "Maître du Jeu",
-        _ => role.ToString()
-    };
-
-    private static string GetRoleBadgeClass(GameRole role) => role switch
-    {
-        GameRole.Enqueteur => "bg-primary",
-        GameRole.Analyste => "bg-info text-dark",
-        GameRole.AgentDouble => "bg-danger",
-        GameRole.MaitreDuJeu => "bg-dark text-warning border border-warning",
-        _ => "bg-secondary"
-    };
-
-    private static string FormatHabilitation(HabilitationLevel habilitation) => habilitation switch
-    {
-        HabilitationLevel.Public => "Public",
-        HabilitationLevel.Confidentiel => "Confidentiel",
-        HabilitationLevel.Secret => "Secret",
-        HabilitationLevel.TopSecret => "Top Secret",
-        _ => habilitation.ToString()
-    };
-
-    private static string FormatAction(ActionType action) => action switch
-    {
-        ActionType.Inspecter => "Inspecter",
-        ActionType.TransmettreIndice => "Transmettre un indice",
-        ActionType.Accuser => "Accuser",
-        ActionType.Saboter => "Saboter",
-        _ => action.ToString()
-    };
-
-    private static string FormatConnectionStatus(HubConnectionStatus status) => status switch
-    {
-        HubConnectionStatus.Connected => "Connecté",
-        HubConnectionStatus.Connecting => "Connexion...",
-        HubConnectionStatus.Reconnecting => "Reconnexion...",
-        HubConnectionStatus.Disconnected => "Déconnecté",
-        _ => status.ToString()
-    };
-
-    private static string GetStatusBadgeClass(HubConnectionStatus status) => status switch
-    {
-        HubConnectionStatus.Connected => "bg-success",
-        HubConnectionStatus.Connecting => "bg-warning text-dark",
-        HubConnectionStatus.Reconnecting => "bg-warning text-dark",
-        HubConnectionStatus.Disconnected => "bg-secondary",
-        _ => "bg-secondary"
-    };
 
     public void Dispose()
     {
