@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -28,13 +29,15 @@ public static class TestJwtTokenFactory
         string? preferredUsername = "enqueteur.test",
         IEnumerable<string>? roles = null,
         string? habilitation = "0",
-        TimeSpan? lifetime = null) =>
+        TimeSpan? lifetime = null,
+        DateTimeOffset? issuedAt = null) =>
         CreateToken(
             subject: subject,
             preferredUsername: preferredUsername,
             roles: roles,
             habilitation: habilitation,
-            lifetime: lifetime);
+            lifetime: lifetime,
+            issuedAt: issuedAt);
 
     public static string CreateExpiredToken(
         string subject = "user-1",
@@ -84,13 +87,16 @@ public static class TestJwtTokenFactory
         TimeSpan? lifetime = null,
         string? issuer = null,
         string? audience = null,
-        SymmetricSecurityKey? signingKey = null)
+        SymmetricSecurityKey? signingKey = null,
+        DateTimeOffset? issuedAt = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(subject);
 
-        var now = DateTime.UtcNow;
+        var now = DateTimeOffset.UtcNow;
         var expiresAt = now.Add(lifetime ?? DefaultLifetime);
         var notBefore = expiresAt <= now ? expiresAt.AddMinutes(-10) : now.AddMinutes(-1);
+        var issuedAtUtc = issuedAt ?? now;
+        var issuedAtUnix = issuedAtUtc.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
 
         var roleArray = roles?.ToArray() ?? [];
         var realmAccessJson = JsonSerializer.Serialize(new { roles = roleArray });
@@ -99,7 +105,8 @@ public static class TestJwtTokenFactory
         {
             new(KeycloakClaimsTransformation.SubjectClaimType, subject),
             new(EnqueteClaimTypes.RealmAccess, realmAccessJson),
-            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
+            new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
+            new(JwtRegisteredClaimNames.Iat, issuedAtUnix, ClaimValueTypes.Integer64)
         };
 
         if (preferredUsername is not null)
@@ -120,8 +127,8 @@ public static class TestJwtTokenFactory
             issuer: issuer ?? Issuer,
             audience: audience ?? Audience,
             claims: claims,
-            notBefore: notBefore,
-            expires: expiresAt,
+            notBefore: notBefore.UtcDateTime,
+            expires: expiresAt.UtcDateTime,
             signingCredentials: credentials);
 
         return new JwtSecurityTokenHandler().WriteToken(token);

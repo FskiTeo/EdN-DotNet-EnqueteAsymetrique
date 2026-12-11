@@ -1,8 +1,10 @@
 using System.Security.Claims;
 using Enquete.Server.Configuration;
+using Enquete.Server.Hubs;
 using Enquete.Shared.Constants;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 
 namespace Enquete.Server.Auth;
@@ -43,13 +45,53 @@ public static class KeycloakAuthenticationExtensions
                 };
                 options.Events = new JwtBearerEvents
                 {
-                    OnMessageReceived = HandleOnMessageReceived
+                    OnMessageReceived = HandleOnMessageReceived,
+                    OnTokenValidated = HandleOnTokenValidated
                 };
             });
 
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<ITokenRevocationStore, InMemoryTokenRevocationStore>();
+        services.TryAddSingleton<IActiveConnectionTokenMonitor, ActiveConnectionTokenMonitor>();
+        services.TryAddSingleton<TokenValidationHubFilter>();
+        services.AddOptions<TokenSessionMonitorOptions>();
+        services.AddHostedService<TokenSessionMonitorService>();
         services.AddTransient<IClaimsTransformation, KeycloakClaimsTransformation>();
 
         return services;
+    }
+
+    /// <summary>
+    /// Vérifie dès la validation HTTP/WebSocket initiale que le jeton ou l'utilisateur n'a pas été révoqué.
+    /// </summary>
+    public static Task HandleOnTokenValidated(TokenValidatedContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        var principal = context.Principal;
+        if (principal is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var revocationStore = context.HttpContext.RequestServices.GetService<ITokenRevocationStore>();
+        if (revocationStore is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var jti = TokenSessionValidator.GetTokenId(principal);
+        var userId = principal.GetUserId();
+        DateTimeOffset? issuedAtUtc = TokenSessionValidator.TryGetIssuedAtUtc(principal, out var iat)
+            ? iat
+            : null;
+
+        if (revocationStore.IsTokenRevoked(jti, userId, issuedAtUtc))
+        {
+            context.Fail("Le jeton d'authentification a été révoqué.");
+        }
+
+        return Task.CompletedTask;
     }
 
     /// <summary>

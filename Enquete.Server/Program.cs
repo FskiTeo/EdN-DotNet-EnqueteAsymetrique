@@ -5,12 +5,16 @@ using Enquete.Server.Hubs;
 using Enquete.Server.Scenarios;
 using Enquete.Server.Sessions;
 using Enquete.Shared.Constants;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOpenApi();
-builder.Services.AddSignalR();
+builder.Services.AddSignalR(options =>
+{
+    options.AddFilter<TokenValidationHubFilter>();
+});
 builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddGameSessionStore();
 builder.Services.AddScenarioLoader();

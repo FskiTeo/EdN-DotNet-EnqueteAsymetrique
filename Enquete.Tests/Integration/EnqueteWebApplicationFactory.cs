@@ -18,7 +18,7 @@ namespace Enquete.Tests.Integration;
 /// Fabrique d'application de test exécutant le pipeline réel (authentification JWT, transformation des claims, EnqueteHub)
 /// sans aucun appel réseau vers Keycloak.
 /// </summary>
-public sealed class EnqueteWebApplicationFactory : WebApplicationFactory<Program>
+public class EnqueteWebApplicationFactory : WebApplicationFactory<Program>
 {
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
