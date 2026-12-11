@@ -15,6 +15,10 @@ namespace Enquete.Client.Services;
 /// </summary>
 public sealed partial class EnqueteHubClient : IAsyncDisposable
 {
+    private static readonly TimeSpan TokenRefreshLeadTime = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan MinTokenRefreshDelay = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan MaxTokenRefreshDelay = TimeSpan.FromHours(1);
+
     private readonly IAccessTokenProvider _accessTokenProvider;
     private readonly ILogger<EnqueteHubClient> _logger;
     private readonly Uri _hubUri;
@@ -23,8 +27,13 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
     private readonly List<IDisposable> _hubSubscriptions = [];
 
     private HubConnection? _hubConnection;
+    private CancellationTokenSource? _tokenRefreshCts;
     private HubConnectionStatus _status = HubConnectionStatus.Disconnected;
     private string? _lastError;
+    private bool _requiresReauthentication;
+    private int _reconnectAttempt;
+    private TimeSpan? _nextRetryDelay;
+    private DateTimeOffset? _tokenExpiresAtUtc;
     private int _disposed;
 
     public EnqueteHubClient(
@@ -60,7 +69,55 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
         }
     }
 
+    public bool RequiresReauthentication
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _requiresReauthentication;
+            }
+        }
+    }
+
+    public int ReconnectAttempt
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _reconnectAttempt;
+            }
+        }
+    }
+
+    public TimeSpan? NextRetryDelay
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _nextRetryDelay;
+            }
+        }
+    }
+
+    public DateTimeOffset? TokenExpiresAtUtc
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _tokenExpiresAtUtc;
+            }
+        }
+    }
+
     public event Action<HubConnectionStatus>? StatusChanged;
+
+    public event Action? StateChanged;
+
+    public event Action<string?>? Reconnected;
 
     public event Action<SessionLobbyStateDto>? LobbyStateReceived;
 
@@ -89,7 +146,11 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
 
             if (_hubConnection is { State: HubConnectionState.Connected })
             {
-                UpdateState(HubConnectionStatus.Connected, clearError: true);
+                UpdateState(
+                    HubConnectionStatus.Connected,
+                    clearError: true,
+                    resetReconnectState: true,
+                    requiresReauthentication: false);
                 return;
             }
 
@@ -102,15 +163,29 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
                 await _hubConnection.StopAsync(cancellationToken);
             }
 
-            UpdateState(HubConnectionStatus.Connecting, clearError: true);
+            UpdateState(
+                HubConnectionStatus.Connecting,
+                clearError: true,
+                resetReconnectState: true,
+                requiresReauthentication: false);
             await _hubConnection.StartAsync(cancellationToken);
-            UpdateState(HubConnectionStatus.Connected, clearError: true);
+            UpdateState(
+                HubConnectionStatus.Connected,
+                clearError: true,
+                resetReconnectState: true,
+                requiresReauthentication: false);
             _logger.LogInformation("Connexion SignalR établie vers {HubUri}.", _hubUri);
         }
         catch (Exception ex)
         {
+            CancelTokenRefresh();
+            var requiresReauth = RequiresReauthentication || IsAuthenticationFailure(ex);
             var error = FormatErrorMessage(ex);
-            UpdateState(HubConnectionStatus.Disconnected, error: error);
+            UpdateState(
+                HubConnectionStatus.Disconnected,
+                error: error,
+                resetReconnectState: true,
+                requiresReauthentication: requiresReauth ? true : null);
             _logger.LogWarning("Échec de connexion au Hub SignalR : {Error}", error);
             throw;
         }
@@ -135,18 +210,20 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
                 return;
             }
 
+            CancelTokenRefresh();
+
             if (_hubConnection is not null && _hubConnection.State != HubConnectionState.Disconnected)
             {
                 await _hubConnection.StopAsync(cancellationToken);
             }
 
-            UpdateState(HubConnectionStatus.Disconnected, clearError: true);
+            UpdateState(HubConnectionStatus.Disconnected, clearError: true, resetReconnectState: true);
             _logger.LogInformation("Connexion SignalR fermée.");
         }
         catch (Exception ex)
         {
             var error = FormatErrorMessage(ex);
-            UpdateState(HubConnectionStatus.Disconnected, error: error);
+            UpdateState(HubConnectionStatus.Disconnected, error: error, resetReconnectState: true);
             _logger.LogWarning("Erreur lors de la déconnexion du Hub SignalR : {Error}", error);
             throw;
         }
@@ -171,22 +248,25 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
         try
         {
             var response = await connection.InvokeAsync<PingResponse>(nameof(IEnqueteHub.PingAsync), cancellationToken);
-            lock (_stateLock)
-            {
-                _lastError = null;
-            }
-
+            ClearError();
             return response;
         }
         catch (Exception ex)
         {
             var error = FormatErrorMessage(ex);
+            bool changed;
             lock (_stateLock)
             {
+                changed = !string.Equals(_lastError, error, StringComparison.Ordinal);
                 _lastError = error;
             }
 
             _logger.LogWarning("Échec du ping SignalR : {Error}", error);
+            if (changed)
+            {
+                StateChanged?.Invoke();
+            }
+
             throw;
         }
     }
@@ -376,6 +456,8 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
             return;
         }
 
+        CancelTokenRefresh();
+
         await _connectionLock.WaitAsync();
         try
         {
@@ -391,7 +473,7 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
                 _hubConnection = null;
             }
 
-            UpdateState(HubConnectionStatus.Disconnected, clearError: true);
+            UpdateState(HubConnectionStatus.Disconnected, clearError: true, resetReconnectState: true);
         }
         finally
         {
@@ -409,7 +491,9 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
             {
                 options.AccessTokenProvider = RequestAccessTokenAsync;
             })
-            .WithAutomaticReconnect()
+            .WithAutomaticReconnect(new EnqueteRetryPolicy(
+                () => RequiresReauthentication || Volatile.Read(ref _disposed) != 0,
+                HandleRetryScheduled))
             .Build();
 
         connection.Reconnecting += OnReconnectingAsync;
@@ -569,21 +653,34 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
 
     private void ClearError()
     {
+        bool changed;
         lock (_stateLock)
         {
+            changed = _lastError is not null;
             _lastError = null;
+        }
+
+        if (changed)
+        {
+            StateChanged?.Invoke();
         }
     }
 
     private void RecordOperationError(string operationName, Exception ex)
     {
         var error = FormatErrorMessage(ex);
+        bool changed;
         lock (_stateLock)
         {
+            changed = !string.Equals(_lastError, error, StringComparison.Ordinal);
             _lastError = error;
         }
 
         _logger.LogWarning("Échec de l'opération SignalR {OperationName} : {Error}", operationName, error);
+        if (changed)
+        {
+            StateChanged?.Invoke();
+        }
     }
 
     private async Task<string?> RequestAccessTokenAsync()
@@ -596,6 +693,21 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
         var result = await _accessTokenProvider.RequestAccessToken();
         if (result.TryGetToken(out var token) && !string.IsNullOrWhiteSpace(token.Value))
         {
+            var expiresAtUtc = token.Expires.ToUniversalTime();
+            bool stateChanged;
+            lock (_stateLock)
+            {
+                stateChanged = _tokenExpiresAtUtc != expiresAtUtc || _requiresReauthentication;
+                _tokenExpiresAtUtc = expiresAtUtc;
+                _requiresReauthentication = false;
+            }
+
+            if (stateChanged)
+            {
+                StateChanged?.Invoke();
+            }
+
+            ScheduleTokenRefresh(expiresAtUtc);
             return token.Value;
         }
 
@@ -603,10 +715,213 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
 
         if (result.Status == AccessTokenResultStatus.RequiresRedirect)
         {
-            throw new InvalidOperationException("Votre session OIDC a expiré. Veuillez vous reconnecter.");
+            const string reauthMessage = "Votre session Keycloak a expiré. Veuillez vous reconnecter.";
+            lock (_stateLock)
+            {
+                _requiresReauthentication = true;
+                _lastError = reauthMessage;
+            }
+
+            StateChanged?.Invoke();
+            throw new InvalidOperationException(reauthMessage);
         }
 
         throw new InvalidOperationException("Impossible d'obtenir un jeton d'accès OIDC valide pour SignalR.");
+    }
+
+    private void ScheduleTokenRefresh(DateTimeOffset expiresAtUtc)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        var delay = CalculateTokenRefreshDelay(expiresAtUtc);
+        var newCts = new CancellationTokenSource();
+        var ct = newCts.Token;
+        CancellationTokenSource? previousCts;
+
+        lock (_stateLock)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                newCts.Dispose();
+                return;
+            }
+
+            previousCts = _tokenRefreshCts;
+            _tokenRefreshCts = newCts;
+        }
+
+        if (previousCts is not null)
+        {
+            try
+            {
+                previousCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                previousCts.Dispose();
+            }
+        }
+
+        _ = RunScheduledTokenRefreshAsync(delay, newCts, ct);
+    }
+
+    private async Task RunScheduledTokenRefreshAsync(
+        TimeSpan delay,
+        CancellationTokenSource cts,
+        CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(delay, ct);
+            await TryRefreshTokenSilentlyAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Annulation normale lors d'une replanification, déconnexion ou destruction du client.
+        }
+        catch (Exception ex)
+        {
+            if (Volatile.Read(ref _disposed) == 0 && !ct.IsCancellationRequested)
+            {
+                var error = FormatErrorMessage(ex);
+                _logger.LogWarning("Erreur lors du rafraîchissement silencieux du jeton OIDC : {Error}", error);
+            }
+        }
+        finally
+        {
+            bool shouldDispose = false;
+            lock (_stateLock)
+            {
+                if (ReferenceEquals(_tokenRefreshCts, cts))
+                {
+                    _tokenRefreshCts = null;
+                    shouldDispose = true;
+                }
+            }
+
+            if (shouldDispose)
+            {
+                cts.Dispose();
+            }
+        }
+    }
+
+    private async Task TryRefreshTokenSilentlyAsync(CancellationToken ct)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (Status is not (HubConnectionStatus.Connected or HubConnectionStatus.Reconnecting))
+        {
+            return;
+        }
+
+        var result = await _accessTokenProvider.RequestAccessToken();
+        if (Volatile.Read(ref _disposed) != 0 || ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (result.TryGetToken(out var token) && !string.IsNullOrWhiteSpace(token.Value))
+        {
+            var expiresAtUtc = token.Expires.ToUniversalTime();
+            bool stateChanged;
+            lock (_stateLock)
+            {
+                stateChanged = _tokenExpiresAtUtc != expiresAtUtc || _requiresReauthentication;
+                _tokenExpiresAtUtc = expiresAtUtc;
+                _requiresReauthentication = false;
+            }
+
+            if (stateChanged)
+            {
+                StateChanged?.Invoke();
+            }
+
+            _logger.LogDebug("Jeton d'accès OIDC rafraîchi silencieusement (expiration UTC : {ExpiresAtUtc}).", expiresAtUtc);
+            ScheduleTokenRefresh(expiresAtUtc);
+            return;
+        }
+
+        _logger.LogWarning("Échec du rafraîchissement silencieux du jeton OIDC (statut : {TokenStatus}).", result.Status);
+
+        if (result.Status == AccessTokenResultStatus.RequiresRedirect)
+        {
+            const string reauthMessage = "Votre session Keycloak a expiré. Veuillez vous reconnecter.";
+            lock (_stateLock)
+            {
+                _requiresReauthentication = true;
+                _lastError = reauthMessage;
+            }
+
+            StateChanged?.Invoke();
+        }
+    }
+
+    private void CancelTokenRefresh()
+    {
+        CancellationTokenSource? ctsToCancel;
+        lock (_stateLock)
+        {
+            ctsToCancel = _tokenRefreshCts;
+            _tokenRefreshCts = null;
+        }
+
+        if (ctsToCancel is not null)
+        {
+            try
+            {
+                ctsToCancel.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            finally
+            {
+                ctsToCancel.Dispose();
+            }
+        }
+    }
+
+    private static TimeSpan CalculateTokenRefreshDelay(DateTimeOffset expiresAtUtc)
+    {
+        var remaining = expiresAtUtc - DateTimeOffset.UtcNow;
+        if (remaining <= TokenRefreshLeadTime + MinTokenRefreshDelay)
+        {
+            return MinTokenRefreshDelay;
+        }
+
+        var delay = remaining - TokenRefreshLeadTime;
+        return delay > MaxTokenRefreshDelay ? MaxTokenRefreshDelay : delay;
+    }
+
+    private void HandleRetryScheduled(int attempt, TimeSpan? delay)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        bool changed;
+        lock (_stateLock)
+        {
+            changed = _reconnectAttempt != attempt || _nextRetryDelay != delay;
+            _reconnectAttempt = attempt;
+            _nextRetryDelay = delay;
+        }
+
+        if (changed)
+        {
+            StateChanged?.Invoke();
+        }
     }
 
     private Task OnReconnectingAsync(Exception? exception)
@@ -633,7 +948,13 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
         }
 
         _logger.LogInformation("Connexion SignalR rétablie (ConnectionId={ConnectionId}).", connectionId);
-        UpdateState(HubConnectionStatus.Connected, clearError: true);
+        UpdateState(
+            HubConnectionStatus.Connected,
+            clearError: true,
+            resetReconnectState: true,
+            requiresReauthentication: false);
+
+        Reconnected?.Invoke(connectionId);
         return Task.CompletedTask;
     }
 
@@ -644,36 +965,79 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
             return Task.CompletedTask;
         }
 
+        CancelTokenRefresh();
+
         if (exception is not null)
         {
+            var requiresReauth = RequiresReauthentication || IsAuthenticationFailure(exception);
             var error = FormatErrorMessage(exception);
             _logger.LogWarning("Connexion SignalR fermée avec erreur : {Error}", error);
-            UpdateState(HubConnectionStatus.Disconnected, error: error);
+            UpdateState(
+                HubConnectionStatus.Disconnected,
+                error: error,
+                clearNextRetryDelay: true,
+                requiresReauthentication: requiresReauth ? true : null);
         }
         else
         {
             _logger.LogInformation("Connexion SignalR fermée.");
-            UpdateState(HubConnectionStatus.Disconnected);
+            UpdateState(
+                HubConnectionStatus.Disconnected,
+                clearNextRetryDelay: true);
         }
 
         return Task.CompletedTask;
     }
 
-    private void UpdateState(HubConnectionStatus newStatus, string? error = null, bool clearError = false)
+    private void UpdateState(
+        HubConnectionStatus newStatus,
+        string? error = null,
+        bool clearError = false,
+        bool resetReconnectState = false,
+        bool clearNextRetryDelay = false,
+        bool? requiresReauthentication = null)
     {
         bool statusChanged;
+        bool stateChanged;
         lock (_stateLock)
         {
             statusChanged = _status != newStatus;
+            stateChanged = statusChanged;
             _status = newStatus;
 
             if (clearError)
             {
-                _lastError = null;
+                if (_lastError is not null)
+                {
+                    _lastError = null;
+                    stateChanged = true;
+                }
             }
-            else if (error is not null)
+            else if (error is not null && !string.Equals(_lastError, error, StringComparison.Ordinal))
             {
                 _lastError = error;
+                stateChanged = true;
+            }
+
+            if (resetReconnectState)
+            {
+                if (_reconnectAttempt != 0 || _nextRetryDelay is not null)
+                {
+                    _reconnectAttempt = 0;
+                    _nextRetryDelay = null;
+                    stateChanged = true;
+                }
+            }
+            else if (clearNextRetryDelay && _nextRetryDelay is not null)
+            {
+                _nextRetryDelay = null;
+                stateChanged = true;
+            }
+
+            if (requiresReauthentication.HasValue && _requiresReauthentication != requiresReauthentication.Value)
+            {
+                _requiresReauthentication = requiresReauthentication.Value;
+                stateChanged = true;
             }
         }
 
@@ -681,6 +1045,38 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
         {
             StatusChanged?.Invoke(newStatus);
         }
+
+        if (stateChanged)
+        {
+            StateChanged?.Invoke();
+        }
+    }
+
+    private static bool IsAuthenticationFailure(Exception? exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is HttpRequestException httpEx &&
+                (httpEx.StatusCode == HttpStatusCode.Unauthorized ||
+                 httpEx.Message.Contains("401", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            if (current is AccessTokenNotAvailableException)
+            {
+                return true;
+            }
+
+            if (current.Message.Contains("RequiresRedirect", StringComparison.OrdinalIgnoreCase) ||
+                current.Message.Contains("session Keycloak a expiré", StringComparison.OrdinalIgnoreCase) ||
+                current.Message.Contains("session OIDC a expiré", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static Uri BuildHubUri(IConfiguration configuration)
