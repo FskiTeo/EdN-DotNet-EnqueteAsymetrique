@@ -4,6 +4,7 @@ using Enquete.Server.Auth;
 using Enquete.Server.Game;
 using Enquete.Server.Hubs;
 using Enquete.Shared.Constants;
+using Enquete.Shared.Contracts;
 using Enquete.Shared.Dtos;
 using Enquete.Shared.Enums;
 using Microsoft.AspNetCore.Authorization;
@@ -206,6 +207,128 @@ public sealed class EnqueteHubTests
 
         Assert.True(context.Aborted);
         Assert.Empty(groups.Added);
+    }
+
+    [Fact]
+    public async Task OnConnectedAsync_WithActiveSessionReconnect_RejoinsSessionGroupsAndSendsSnapshotToCallerOnly()
+    {
+        var user = CreatePrincipal(
+            userId: "enq-1",
+            userName: "alice.enqueteur",
+            roles: [EnqueteRoles.Enqueteur],
+            habilitation: "1");
+
+        using var cts = new CancellationTokenSource();
+        var context = new FakeHubCallerContext("conn-reconnected", user, cts.Token);
+        var groups = new FakeGroupManager();
+        var callerClient = new SpyEnqueteClient();
+        var clients = new FakeHubCallerClients(callerClient);
+
+        var expectedSnapshot = new GameSnapshotDto(
+            "sess-active",
+            "operation-verre-brise",
+            GamePhase.Enquete,
+            420,
+            new PlayerProfileDto("enq-1", "alice.enqueteur", GameRole.Enqueteur, HabilitationLevel.Confidentiel, [ActionType.Inspecter]),
+            [new PlayerPublicDto("enq-1", "alice.enqueteur", true, false)],
+            [],
+            [],
+            [],
+            [],
+            GameOutcome.EnCours,
+            "Opération Verre Brisé");
+
+        var engine = new FakeGameEngine
+        {
+            ReconnectResults =
+            [
+                new SessionReconnectResult(
+                    "sess-active",
+                    [
+                        "session:sess-active",
+                        "session:sess-active:role:enqueteur",
+                        "session:sess-active:hab:0",
+                        "session:sess-active:hab:1"
+                    ],
+                    expectedSnapshot)
+            ]
+        };
+
+        using var hub = CreateHub(context, groups, gameEngine: engine, clients: clients);
+
+        await hub.OnConnectedAsync();
+
+        Assert.False(context.Aborted);
+        Assert.Contains("HandleReconnectAsync", engine.Invocations);
+        Assert.Same(user, engine.LastCaller);
+        Assert.Equal("conn-reconnected", engine.LastConnectionId);
+        Assert.Equal(
+            [
+                ("conn-reconnected", "role:enqueteur", cts.Token),
+                ("conn-reconnected", "hab:0", cts.Token),
+                ("conn-reconnected", "hab:1", cts.Token),
+                ("conn-reconnected", "session:sess-active", cts.Token),
+                ("conn-reconnected", "session:sess-active:role:enqueteur", cts.Token),
+                ("conn-reconnected", "session:sess-active:hab:0", cts.Token),
+                ("conn-reconnected", "session:sess-active:hab:1", cts.Token)
+            ],
+            groups.Added);
+
+        var receivedSnapshot = Assert.Single(callerClient.ReceivedSnapshots);
+        Assert.Same(expectedSnapshot, receivedSnapshot);
+        Assert.Equal(1, callerClient.TotalCalls);
+    }
+
+    [Fact]
+    public async Task OnConnectedAsync_WithLobbyReconnect_RejoinsSessionGroupsWithoutSendingSnapshot()
+    {
+        var user = CreatePrincipal(
+            userId: "enq-1",
+            userName: "alice.enqueteur",
+            roles: [EnqueteRoles.Enqueteur],
+            habilitation: "1");
+
+        using var cts = new CancellationTokenSource();
+        var context = new FakeHubCallerContext("conn-lobby-reconnect", user, cts.Token);
+        var groups = new FakeGroupManager();
+        var callerClient = new SpyEnqueteClient();
+        var clients = new FakeHubCallerClients(callerClient);
+
+        var engine = new FakeGameEngine
+        {
+            ReconnectResults =
+            [
+                new SessionReconnectResult(
+                    "sess-lobby",
+                    [
+                        "session:sess-lobby",
+                        "session:sess-lobby:role:enqueteur",
+                        "session:sess-lobby:hab:0",
+                        "session:sess-lobby:hab:1"
+                    ],
+                    Snapshot: null)
+            ]
+        };
+
+        using var hub = CreateHub(context, groups, gameEngine: engine, clients: clients);
+
+        await hub.OnConnectedAsync();
+
+        Assert.False(context.Aborted);
+        Assert.Contains("HandleReconnectAsync", engine.Invocations);
+        Assert.Equal(
+            [
+                ("conn-lobby-reconnect", "role:enqueteur", cts.Token),
+                ("conn-lobby-reconnect", "hab:0", cts.Token),
+                ("conn-lobby-reconnect", "hab:1", cts.Token),
+                ("conn-lobby-reconnect", "session:sess-lobby", cts.Token),
+                ("conn-lobby-reconnect", "session:sess-lobby:role:enqueteur", cts.Token),
+                ("conn-lobby-reconnect", "session:sess-lobby:hab:0", cts.Token),
+                ("conn-lobby-reconnect", "session:sess-lobby:hab:1", cts.Token)
+            ],
+            groups.Added);
+        Assert.Empty(callerClient.ReceivedSnapshots);
+        Assert.Equal(0, callerClient.TotalCalls);
     }
 
     [Fact]
@@ -463,7 +586,8 @@ public sealed class EnqueteHubTests
         FakeHubCallerContext context,
         FakeGroupManager groups,
         TimeProvider? timeProvider = null,
-        IGameEngine? gameEngine = null)
+        IGameEngine? gameEngine = null,
+        IHubCallerClients<IEnqueteClient>? clients = null)
     {
         var hub = new EnqueteHub(
             gameEngine ?? new FakeGameEngine(),
@@ -471,7 +595,8 @@ public sealed class EnqueteHubTests
             NullLogger<EnqueteHub>.Instance)
         {
             Context = context,
-            Groups = groups
+            Groups = groups,
+            Clients = clients ?? new FakeHubCallerClients(new SpyEnqueteClient())
         };
 
         return hub;
@@ -571,6 +696,8 @@ public sealed class EnqueteHubTests
 
         public string? LastConnectionId { get; private set; }
 
+        public IReadOnlyList<SessionReconnectResult> ReconnectResults { get; init; } = [];
+
         public IReadOnlyList<ScenarioSummaryDto> ListScenarios()
         {
             Invocations.Add(nameof(ListScenarios));
@@ -622,6 +749,17 @@ public sealed class EnqueteHubTests
             LastConnectionId = connectionId;
             return Task.FromResult<IReadOnlyList<string>>(
                 [$"session:{sessionId}", $"session:{sessionId}:role:enqueteur"]);
+        }
+
+        public Task<IReadOnlyList<SessionReconnectResult>> HandleReconnectAsync(
+            ClaimsPrincipal caller,
+            string connectionId,
+            CancellationToken cancellationToken = default)
+        {
+            Invocations.Add(nameof(HandleReconnectAsync));
+            LastCaller = caller;
+            LastConnectionId = connectionId;
+            return Task.FromResult(ReconnectResults);
         }
 
         public Task HandleDisconnectAsync(
@@ -719,6 +857,100 @@ public sealed class EnqueteHubTests
             Invocations.Add(nameof(SaboterAsync));
             LastCaller = caller;
             return Task.FromResult(new ActionResultDto(true, "Saboté"));
+        }
+    }
+
+    private sealed class FakeHubCallerClients(IEnqueteClient callerClient) : IHubCallerClients<IEnqueteClient>
+    {
+        public IEnqueteClient Caller => callerClient;
+
+        public IEnqueteClient All =>
+            throw new InvalidOperationException("Accès interdit à Clients.All.");
+
+        public IEnqueteClient Others =>
+            throw new InvalidOperationException("Accès interdit à Clients.Others.");
+
+        public IEnqueteClient AllExcept(IReadOnlyList<string> excludedConnectionIds) =>
+            throw new InvalidOperationException("Accès interdit à Clients.AllExcept.");
+
+        public IEnqueteClient OthersInGroup(string groupName) =>
+            throw new InvalidOperationException("Accès interdit à Clients.OthersInGroup.");
+
+        public IEnqueteClient Client(string connectionId) =>
+            throw new InvalidOperationException("Accès interdit à Clients.Client.");
+
+        public IEnqueteClient Clients(IReadOnlyList<string> connectionIds) =>
+            throw new InvalidOperationException("Accès interdit à Clients.Clients.");
+
+        public IEnqueteClient Group(string groupName) =>
+            throw new InvalidOperationException("Accès interdit à Clients.Group.");
+
+        public IEnqueteClient GroupExcept(string groupName, IReadOnlyList<string> excludedConnectionIds) =>
+            throw new InvalidOperationException("Accès interdit à Clients.GroupExcept.");
+
+        public IEnqueteClient Groups(IReadOnlyList<string> groupNames) =>
+            throw new InvalidOperationException("Accès interdit à Clients.Groups.");
+
+        public IEnqueteClient User(string userId) =>
+            throw new InvalidOperationException("Accès interdit à Clients.User.");
+
+        public IEnqueteClient Users(IReadOnlyList<string> userIds) =>
+            throw new InvalidOperationException("Accès interdit à Clients.Users.");
+    }
+
+    private sealed class SpyEnqueteClient : IEnqueteClient
+    {
+        public List<GameSnapshotDto> ReceivedSnapshots { get; } = [];
+
+        public int TotalCalls { get; private set; }
+
+        public Task ReceiveLobbyState(SessionLobbyStateDto lobbyState)
+        {
+            TotalCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task ReceivePhaseChanged(string sessionId, GamePhase newPhase)
+        {
+            TotalCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task ReceiveClue(ClueDto clue)
+        {
+            TotalCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task ReceiveEvent(GameEventDto gameEvent)
+        {
+            TotalCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task ReceiveTimerTick(TimerTickDto timerTick)
+        {
+            TotalCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task ReceiveSnapshot(GameSnapshotDto snapshot)
+        {
+            TotalCalls++;
+            ReceivedSnapshots.Add(snapshot);
+            return Task.CompletedTask;
+        }
+
+        public Task ReceiveDebriefing(DebriefingDto debriefing)
+        {
+            TotalCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task ReceiveSessionError(string sessionId, string message)
+        {
+            TotalCalls++;
+            return Task.CompletedTask;
         }
     }
 }

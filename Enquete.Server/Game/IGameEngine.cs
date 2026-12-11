@@ -11,6 +11,14 @@ public sealed record SessionJoinResult(
     IReadOnlyList<string> SessionGroups);
 
 /// <summary>
+/// Résultat de reconnexion d'un joueur à une session existante, incluant les groupes SignalR et le snapshot filtré si actif.
+/// </summary>
+public sealed record SessionReconnectResult(
+    string SessionId,
+    IReadOnlyList<string> SessionGroups,
+    GameSnapshotDto? Snapshot);
+
+/// <summary>
 /// Moteur de jeu autoritatif côté serveur orchestrant les sessions, actions asymétriques et projections cloisonnées.
 /// </summary>
 public interface IGameEngine
@@ -35,6 +43,11 @@ public interface IGameEngine
         ClaimsPrincipal caller,
         string connectionId,
         string sessionId,
+        CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<SessionReconnectResult>> HandleReconnectAsync(
+        ClaimsPrincipal caller,
+        string connectionId,
         CancellationToken cancellationToken = default);
 
     Task HandleDisconnectAsync(

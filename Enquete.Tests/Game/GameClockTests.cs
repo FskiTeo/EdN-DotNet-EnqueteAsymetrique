@@ -846,6 +846,8 @@ public sealed class GameClockTests
             throw new NotSupportedException();
         public Task<IReadOnlyList<string>> LeaveSessionAsync(ClaimsPrincipal caller, string connectionId, string sessionId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
+        public Task<IReadOnlyList<SessionReconnectResult>> HandleReconnectAsync(ClaimsPrincipal caller, string connectionId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<SessionReconnectResult>>([]);
         public Task HandleDisconnectAsync(string connectionId, CancellationToken cancellationToken = default) =>
             Task.CompletedTask;
         public Task StartSessionAsync(ClaimsPrincipal caller, string sessionId, CancellationToken cancellationToken = default) =>

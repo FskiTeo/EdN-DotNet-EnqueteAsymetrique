@@ -38,17 +38,30 @@ public sealed class EnqueteHub(
         }
 
         var groups = HubGroupResolver.ResolveConnectionGroups(user);
-        foreach (var group in groups)
+        await AddToGroupsAsync(groups);
+
+        var reconnectedSessions = await _gameEngine.HandleReconnectAsync(
+            user,
+            Context.ConnectionId,
+            Context.ConnectionAborted);
+
+        foreach (var reconnected in reconnectedSessions)
         {
-            await Groups.AddToGroupAsync(Context.ConnectionId, group, Context.ConnectionAborted);
+            await AddToGroupsAsync(reconnected.SessionGroups);
+
+            if (reconnected.Snapshot is not null)
+            {
+                await Clients.Caller.ReceiveSnapshot(reconnected.Snapshot);
+            }
         }
 
         _logger.LogInformation(
-            "Connexion SignalR établie : ConnectionId={ConnectionId}, UserId={UserId}, GroupCount={GroupCount}, Groups={Groups}.",
+            "Connexion SignalR établie : ConnectionId={ConnectionId}, UserId={UserId}, GroupCount={GroupCount}, Groups={Groups}, ReconnectedSessionCount={ReconnectedSessionCount}.",
             Context.ConnectionId,
             userId,
             groups.Count,
-            string.Join(", ", groups));
+            string.Join(", ", groups),
+            reconnectedSessions.Count);
 
         await base.OnConnectedAsync();
     }

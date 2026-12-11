@@ -418,6 +418,162 @@ public sealed class GameEngineTests
     }
 
     [Fact]
+    public async Task HandleReconnectAsync_UserOutsideSession_ReturnsEmptyList_AndInvalidCallerThrows()
+    {
+        var (engine, _, dispatcher, _) = CreateEngine();
+        var mj = CreatePrincipal("mj-1", "MJ", [EnqueteRoles.MaitreDuJeu], HabilitationLevel.TopSecret);
+        var outsider = CreatePrincipal("enq-outsider", "Outsider", [EnqueteRoles.Enqueteur], HabilitationLevel.Public);
+        var unauthenticated = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(ClaimTypes.NameIdentifier, "enq-1")
+        ]));
+
+        await engine.CreateSessionAsync(mj, "conn-mj", new CreateSessionRequest("scen-test"));
+        dispatcher.Clear();
+
+        var results = await engine.HandleReconnectAsync(outsider, "conn-outsider");
+
+        Assert.Empty(results);
+        Assert.Empty(dispatcher.LobbyBroadcasts);
+
+        await Assert.ThrowsAsync<HubException>(() => engine.HandleReconnectAsync(unauthenticated, "conn-unauth"));
+        await Assert.ThrowsAsync<ArgumentException>(() => engine.HandleReconnectAsync(outsider, " "));
+    }
+
+    [Fact]
+    public async Task HandleReconnectAsync_InLobby_UpdatesConnectionRejoinsGroupsAndBroadcastsLobbyWithoutSnapshot()
+    {
+        var (engine, store, dispatcher, _) = CreateEngine();
+        var mj = CreatePrincipal("mj-1", "MJ", [EnqueteRoles.MaitreDuJeu], HabilitationLevel.TopSecret);
+        var enq = CreatePrincipal("enq-1", "Alice", [EnqueteRoles.Enqueteur], HabilitationLevel.Confidentiel);
+
+        var sessionId = (await engine.CreateSessionAsync(mj, "conn-mj", new CreateSessionRequest("scen-test"))).LobbyState.SessionId;
+        await engine.JoinSessionAsync(enq, "conn-enq-1", sessionId);
+
+        // Simule une perte de connexion transitoire avant reconnexion en Lobby
+        Assert.True(store.TryUpdate(sessionId, s =>
+        {
+            s.Players["enq-1"].IsConnected = false;
+            return true;
+        }, out _));
+        dispatcher.Clear();
+
+        var updatedEnq = CreatePrincipal("enq-1", "Alice Renommée", [EnqueteRoles.Enqueteur], HabilitationLevel.Confidentiel);
+        var results = await engine.HandleReconnectAsync(updatedEnq, "conn-enq-2");
+
+        var reconnected = Assert.Single(results);
+        Assert.Equal(sessionId, reconnected.SessionId);
+        Assert.Null(reconnected.Snapshot);
+        Assert.Equal(
+            [
+                $"session:{sessionId}",
+                $"session:{sessionId}:role:enqueteur",
+                $"session:{sessionId}:hab:0",
+                $"session:{sessionId}:hab:1"
+            ],
+            reconnected.SessionGroups);
+
+        Assert.True(store.TryRead(sessionId, s =>
+            s.Players["enq-1"].IsConnected
+            && s.Players["enq-1"].ConnectionIds.Contains("conn-enq-2")
+            && s.Players["enq-1"].DisplayName == "Alice Renommée", out var updated));
+        Assert.True(updated);
+
+        var lobbyBroadcast = Assert.Single(dispatcher.LobbyBroadcasts);
+        Assert.Equal(sessionId, lobbyBroadcast.SessionId);
+        var publicEnq = Assert.Single(lobbyBroadcast.LobbyState.Players, p => p.UserId == "enq-1");
+        Assert.True(publicEnq.IsConnected);
+        Assert.Equal("Alice Renommée", publicEnq.DisplayName);
+    }
+
+    [Fact]
+    public async Task HandleReconnectAsync_InEnquete_StrictlyFiltersCluesEventsAndRoles()
+    {
+        var (engine, store, dispatcher, _) = CreateEngine(minPlayers: 3, maxPlayers: 4, firstPhase: GamePhase.Enquete);
+        var mj = CreatePrincipal("mj-1", "MJ", [EnqueteRoles.MaitreDuJeu], HabilitationLevel.TopSecret);
+        var enq = CreatePrincipal("enq-1", "Alice", [EnqueteRoles.Enqueteur], HabilitationLevel.Confidentiel);
+        var ana = CreatePrincipal("ana-1", "Bob", [EnqueteRoles.Analyste], HabilitationLevel.Secret);
+        var agent = CreatePrincipal("ad-1", "Eve", [EnqueteRoles.AgentDouble], HabilitationLevel.Secret);
+
+        var sessionId = (await engine.CreateSessionAsync(mj, "conn-mj", new CreateSessionRequest("scen-test"))).LobbyState.SessionId;
+        await engine.JoinSessionAsync(enq, "conn-enq", sessionId);
+        await engine.JoinSessionAsync(ana, "conn-ana", sessionId);
+        await engine.JoinSessionAsync(agent, "conn-ad", sessionId);
+        await engine.StartSessionAsync(mj, sessionId);
+
+        await engine.InspecterAsync(enq, new InspectRequest(sessionId, "target-labo"));
+        await engine.SaboterAsync(agent, new SabotageRequest(sessionId, "target-coffre"));
+        await engine.HandleDisconnectAsync("conn-enq");
+        await engine.TickActiveSessionsAsync();
+
+        Assert.True(store.TryRead(sessionId, s => s.Players["enq-1"].IsConnected, out var connectedBeforeReconnect));
+        Assert.False(connectedBeforeReconnect);
+
+        dispatcher.Clear();
+
+        var results = await engine.HandleReconnectAsync(enq, "conn-enq-reconnected");
+
+        var reconnected = Assert.Single(results);
+        Assert.Equal(sessionId, reconnected.SessionId);
+        Assert.Equal(
+            [
+                $"session:{sessionId}",
+                $"session:{sessionId}:role:enqueteur",
+                $"session:{sessionId}:hab:0",
+                $"session:{sessionId}:hab:1"
+            ],
+            reconnected.SessionGroups);
+
+        Assert.Empty(dispatcher.LobbyBroadcasts);
+
+        var snapshot = reconnected.Snapshot;
+        Assert.NotNull(snapshot);
+        Assert.Equal(GamePhase.Enquete, snapshot.Phase);
+        Assert.Equal(599, snapshot.RemainingSeconds);
+        Assert.Equal(GameRole.Enqueteur, snapshot.Self.Role);
+        Assert.Equal(HabilitationLevel.Confidentiel, snapshot.Self.Habilitation);
+        Assert.Null(snapshot.Debriefing);
+
+        Assert.Contains(snapshot.VisibleClues, c => c.ClueId == "clue-enq-hab1");
+        Assert.DoesNotContain(snapshot.VisibleClues, c => c.ClueId == "clue-topsecret");
+        Assert.DoesNotContain(snapshot.VisibleClues, c => c.ClueId == "clue-agent-secret");
+        Assert.DoesNotContain(snapshot.VisibleClues, c => c.ClueId == "clue-briefing-mj");
+        Assert.DoesNotContain(snapshot.RecentEvents, e => e.Category == "Sabotage");
+
+        Assert.Equal(4, snapshot.Players.Count);
+        Assert.True(Assert.Single(snapshot.Players, p => p.UserId == "enq-1").IsConnected);
+        Assert.True(Assert.Single(snapshot.Players, p => p.UserId == "mj-1").IsGameMaster);
+        Assert.All(snapshot.Players.Where(p => p.UserId != "mj-1"), p => Assert.False(p.IsGameMaster));
+    }
+
+    [Fact]
+    public async Task HandleReconnectAsync_InTerminee_IncludesDebriefing()
+    {
+        var (engine, _, _, _) = CreateEngine(minPlayers: 2, maxPlayers: 4, firstPhase: GamePhase.Enquete);
+        var mj = CreatePrincipal("mj-1", "MJ", [EnqueteRoles.MaitreDuJeu], HabilitationLevel.TopSecret);
+        var enq = CreatePrincipal("enq-1", "Alice", [EnqueteRoles.Enqueteur], HabilitationLevel.Secret);
+
+        var sessionId = (await engine.CreateSessionAsync(mj, "conn-mj", new CreateSessionRequest("scen-test"))).LobbyState.SessionId;
+        await engine.JoinSessionAsync(enq, "conn-enq", sessionId);
+        await engine.StartSessionAsync(mj, sessionId);
+
+        var accuseResult = await engine.AccuserAsync(enq, new AccuseRequest(sessionId, "suspect-coupable"));
+        Assert.True(accuseResult.Success);
+
+        await engine.HandleDisconnectAsync("conn-enq");
+
+        var results = await engine.HandleReconnectAsync(enq, "conn-enq-end");
+
+        var reconnected = Assert.Single(results);
+        Assert.NotNull(reconnected.Snapshot);
+        Assert.Equal(GamePhase.Terminee, reconnected.Snapshot.Phase);
+        Assert.Equal(GameOutcome.VictoireEnqueteurs, reconnected.Snapshot.Outcome);
+        Assert.NotNull(reconnected.Snapshot.Debriefing);
+        Assert.Equal(GameOutcome.VictoireEnqueteurs, reconnected.Snapshot.Debriefing.Outcome);
+        Assert.Equal(2, reconnected.Snapshot.Debriefing.Players.Count);
+    }
+
+    [Fact]
     public void AddGameEngine_RegistersSingletonService()
     {
         var services = new ServiceCollection();

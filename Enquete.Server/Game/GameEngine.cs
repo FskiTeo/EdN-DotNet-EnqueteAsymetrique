@@ -291,6 +291,95 @@ public sealed class GameEngine(
         return outcome.SessionGroups;
     }
 
+    public async Task<IReadOnlyList<SessionReconnectResult>> HandleReconnectAsync(
+        ClaimsPrincipal caller,
+        string connectionId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionId);
+
+        var callerUserId = RequireAuthenticatedUserId(caller);
+        var sessionIds = _sessionStore.GetSessionIdsForUser(callerUserId);
+        if (sessionIds.Count == 0)
+        {
+            return [];
+        }
+
+        var identity = ResolveCallerIdentity(caller);
+        var results = new List<SessionReconnectResult>(sessionIds.Count);
+
+        foreach (var sessionId in sessionIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (!_sessionStore.TryUpdate(
+                    sessionId,
+                    state =>
+                    {
+                        if (!state.Players.TryGetValue(identity.UserId, out var player))
+                        {
+                            return ReconnectMutationOutcome.NotFound;
+                        }
+
+                        player.ConnectionIds.Add(connectionId);
+                        player.IsConnected = true;
+                        player.DisplayName = identity.DisplayName;
+
+                        var groups = HubGroupResolver.ResolveSessionGroups(
+                            sessionId,
+                            player.Role,
+                            player.Habilitation);
+
+                        if (state.Phase == GamePhase.Lobby)
+                        {
+                            return new ReconnectMutationOutcome(
+                                Found: true,
+                                SessionGroups: groups,
+                                Snapshot: null,
+                                LobbyStateToBroadcast: state.ToLobbyStateDto());
+                        }
+
+                        if (!_scenarioProvider.TryGetScenario(state.ScenarioId, out var scenario))
+                        {
+                            return new ReconnectMutationOutcome(
+                                Found: true,
+                                SessionGroups: groups,
+                                Snapshot: null,
+                                LobbyStateToBroadcast: null);
+                        }
+
+                        var snapshot = BuildSnapshotInternal(
+                            state,
+                            scenario,
+                            player,
+                            _timeProvider.GetUtcNow());
+
+                        return new ReconnectMutationOutcome(
+                            Found: true,
+                            SessionGroups: groups,
+                            Snapshot: snapshot,
+                            LobbyStateToBroadcast: null);
+                    },
+                    out var outcome) || outcome is null || !outcome.Found)
+            {
+                continue;
+            }
+
+            if (outcome.LobbyStateToBroadcast is not null)
+            {
+                await _clueDispatcher.BroadcastLobbyStateAsync(
+                    sessionId,
+                    outcome.LobbyStateToBroadcast,
+                    cancellationToken);
+            }
+
+            results.Add(new SessionReconnectResult(sessionId, outcome.SessionGroups, outcome.Snapshot));
+        }
+
+        return results.AsReadOnly();
+    }
+
     public async Task HandleDisconnectAsync(
         string connectionId,
         CancellationToken cancellationToken = default)
@@ -1404,7 +1493,7 @@ public sealed class GameEngine(
             category: evt.Category);
     }
 
-    private static CallerIdentity ResolveCallerIdentity(ClaimsPrincipal caller)
+    private static string RequireAuthenticatedUserId(ClaimsPrincipal caller)
     {
         ArgumentNullException.ThrowIfNull(caller);
 
@@ -1418,6 +1507,13 @@ public sealed class GameEngine(
         {
             throw new HubException("Identité utilisateur invalide.");
         }
+
+        return userId;
+    }
+
+    private static CallerIdentity ResolveCallerIdentity(ClaimsPrincipal caller)
+    {
+        var userId = RequireAuthenticatedUserId(caller);
 
         var displayName = caller.GetUserName();
         if (string.IsNullOrWhiteSpace(displayName))
@@ -1667,6 +1763,15 @@ public sealed class GameEngine(
     private sealed record DisconnectMutationOutcome(
         bool ShouldRemoveSession,
         SessionLobbyStateDto? LobbyStateToBroadcast);
+
+    private sealed record ReconnectMutationOutcome(
+        bool Found,
+        IReadOnlyList<string> SessionGroups,
+        GameSnapshotDto? Snapshot,
+        SessionLobbyStateDto? LobbyStateToBroadcast)
+    {
+        public static ReconnectMutationOutcome NotFound { get; } = new(false, [], null, null);
+    }
 
     private sealed record StartMutationOutcome(
         string? Error,
