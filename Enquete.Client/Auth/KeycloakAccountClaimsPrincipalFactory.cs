@@ -14,6 +14,7 @@ public sealed class KeycloakAccountClaimsPrincipalFactory : AccountClaimsPrincip
 {
     private const string RealmAccessRolesProperty = "realm_access.roles";
     private const string PreferredUsernameClaim = "preferred_username";
+    private const int MaxExtractionDepth = 4;
 
     public KeycloakAccountClaimsPrincipalFactory(IAccessTokenProviderAccessor accessor)
         : base(accessor)
@@ -39,15 +40,21 @@ public sealed class KeycloakAccountClaimsPrincipalFactory : AccountClaimsPrincip
 
     private static void ProjectRealmRoles(RemoteUserAccount account, ClaimsIdentity identity)
     {
+        var roleClaimType = string.IsNullOrWhiteSpace(identity.RoleClaimType)
+            ? ClaimTypes.Role
+            : identity.RoleClaimType;
+
         var existingRoles = new HashSet<string>(
-            identity.FindAll(ClaimTypes.Role).Select(c => c.Value),
+            identity.FindAll(roleClaimType)
+                .Select(static c => c.Value.Trim())
+                .Where(static v => !string.IsNullOrEmpty(v)),
             StringComparer.Ordinal);
 
         if (account.AdditionalProperties.TryGetValue(EnqueteClaimTypes.RealmAccess, out var realmAccessValue))
         {
             foreach (var role in ExtractRolesFromRealmAccess(realmAccessValue))
             {
-                AddRoleIfMissing(identity, existingRoles, role);
+                AddRoleIfMissing(identity, roleClaimType, existingRoles, role);
             }
         }
 
@@ -55,47 +62,86 @@ public sealed class KeycloakAccountClaimsPrincipalFactory : AccountClaimsPrincip
         {
             foreach (var role in ExtractRoles(realmAccessRolesValue))
             {
-                AddRoleIfMissing(identity, existingRoles, role);
+                AddRoleIfMissing(identity, roleClaimType, existingRoles, role);
             }
         }
     }
 
-    private static void AddRoleIfMissing(ClaimsIdentity identity, HashSet<string> existingRoles, string role)
+    private static void AddRoleIfMissing(
+        ClaimsIdentity identity,
+        string roleClaimType,
+        HashSet<string> existingRoles,
+        string? role)
     {
-        if (existingRoles.Add(role))
+        if (string.IsNullOrWhiteSpace(role))
         {
-            identity.AddClaim(new Claim(ClaimTypes.Role, role));
+            return;
+        }
+
+        var normalizedRole = role.Trim();
+        if (existingRoles.Add(normalizedRole))
+        {
+            identity.AddClaim(new Claim(roleClaimType, normalizedRole));
         }
     }
 
-    private static IReadOnlyList<string> ExtractRolesFromRealmAccess(object? value)
+    private static IReadOnlyList<string> ExtractRolesFromRealmAccess(object? value, int depth = 0)
     {
+        if (depth > MaxExtractionDepth || value is null)
+        {
+            return [];
+        }
+
         if (value is JsonElement element)
         {
-            if (element.ValueKind == JsonValueKind.Object && element.TryGetProperty("roles", out var rolesElement))
+            switch (element.ValueKind)
             {
-                return ExtractRolesFromJsonElement(rolesElement);
-            }
+                case JsonValueKind.Object:
+                    return element.TryGetProperty("roles", out var rolesElement)
+                        ? ExtractRolesFromJsonElement(rolesElement)
+                        : [];
 
-            if (element.ValueKind == JsonValueKind.String)
-            {
-                return ExtractRolesFromRealmAccessJson(element.GetString());
-            }
+                case JsonValueKind.Array:
+                {
+                    var roles = new List<string>();
+                    foreach (var item in element.EnumerateArray())
+                    {
+                        roles.AddRange(ExtractRolesFromRealmAccess(item, depth + 1));
+                    }
 
-            return [];
+                    return roles;
+                }
+
+                case JsonValueKind.String:
+                    return ExtractRolesFromRealmAccessJson(element.GetString(), depth + 1);
+
+                default:
+                    return [];
+            }
         }
 
         if (value is string rawJson)
         {
-            return ExtractRolesFromRealmAccessJson(rawJson);
+            return ExtractRolesFromRealmAccessJson(rawJson, depth + 1);
+        }
+
+        if (value is IEnumerable<object?> items)
+        {
+            var roles = new List<string>();
+            foreach (var item in items)
+            {
+                roles.AddRange(ExtractRolesFromRealmAccess(item, depth + 1));
+            }
+
+            return roles;
         }
 
         return [];
     }
 
-    private static IReadOnlyList<string> ExtractRolesFromRealmAccessJson(string? rawJson)
+    private static IReadOnlyList<string> ExtractRolesFromRealmAccessJson(string? rawJson, int depth = 0)
     {
-        if (string.IsNullOrWhiteSpace(rawJson))
+        if (depth > MaxExtractionDepth || string.IsNullOrWhiteSpace(rawJson))
         {
             return [];
         }
@@ -103,10 +149,9 @@ public sealed class KeycloakAccountClaimsPrincipalFactory : AccountClaimsPrincip
         try
         {
             using var doc = JsonDocument.Parse(rawJson);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("roles", out var rolesElement))
+            if (doc.RootElement.ValueKind is JsonValueKind.Object or JsonValueKind.Array or JsonValueKind.String)
             {
-                return ExtractRolesFromJsonElement(rolesElement);
+                return ExtractRolesFromRealmAccess(doc.RootElement, depth + 1);
             }
         }
         catch (JsonException)
@@ -241,20 +286,60 @@ public sealed class KeycloakAccountClaimsPrincipalFactory : AccountClaimsPrincip
         }
     }
 
-    private static string? ExtractScalarString(object? value) => value switch
+    private static string? ExtractScalarString(object? value, int depth = 0)
     {
-        null => null,
-        JsonElement element => element.ValueKind switch
+        if (depth > MaxExtractionDepth || value is null)
         {
-            JsonValueKind.String => element.GetString()?.Trim(),
-            JsonValueKind.Number => element.TryGetInt32(out var intValue)
-                ? intValue.ToString(CultureInfo.InvariantCulture)
-                : element.GetRawText(),
-            _ => null
-        },
-        int intVal => intVal.ToString(CultureInfo.InvariantCulture),
-        long longVal => longVal.ToString(CultureInfo.InvariantCulture),
-        string str => str.Trim(),
-        _ => value.ToString()?.Trim()
-    };
+            return null;
+        }
+
+        return value switch
+        {
+            JsonElement element => element.ValueKind switch
+            {
+                JsonValueKind.String => element.GetString()?.Trim(),
+                JsonValueKind.Number => element.TryGetInt32(out var intValue)
+                    ? intValue.ToString(CultureInfo.InvariantCulture)
+                    : element.GetRawText(),
+                JsonValueKind.True => "true",
+                JsonValueKind.False => "false",
+                JsonValueKind.Array => ExtractFirstScalarFromJsonArray(element, depth),
+                _ => null
+            },
+            string str => str.Trim(),
+            bool boolVal => boolVal ? "true" : "false",
+            int intVal => intVal.ToString(CultureInfo.InvariantCulture),
+            long longVal => longVal.ToString(CultureInfo.InvariantCulture),
+            IEnumerable<object?> items => ExtractFirstScalarFromEnumerable(items, depth),
+            _ => value.ToString()?.Trim()
+        };
+    }
+
+    private static string? ExtractFirstScalarFromJsonArray(JsonElement arrayElement, int depth)
+    {
+        foreach (var item in arrayElement.EnumerateArray())
+        {
+            var scalar = ExtractScalarString(item, depth + 1);
+            if (!string.IsNullOrWhiteSpace(scalar))
+            {
+                return scalar;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? ExtractFirstScalarFromEnumerable(IEnumerable<object?> items, int depth)
+    {
+        foreach (var item in items)
+        {
+            var scalar = ExtractScalarString(item, depth + 1);
+            if (!string.IsNullOrWhiteSpace(scalar))
+            {
+                return scalar;
+            }
+        }
+
+        return null;
+    }
 }
