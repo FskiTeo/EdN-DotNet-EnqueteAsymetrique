@@ -1,0 +1,21 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+
+COPY Enquete.Shared/Enquete.Shared.csproj Enquete.Shared/
+COPY Enquete.Server/Enquete.Server.csproj Enquete.Server/
+RUN dotnet restore Enquete.Server/Enquete.Server.csproj
+
+COPY Enquete.Shared/ Enquete.Shared/
+COPY Enquete.Server/ Enquete.Server/
+RUN dotnet publish Enquete.Server/Enquete.Server.csproj -c Release -o /app/publish --no-restore /p:UseAppHost=false
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+WORKDIR /app
+
+COPY --from=build /app/publish .
+
+ENV ASPNETCORE_URLS=http://+:5244
+EXPOSE 5244
+
+USER $APP_UID
+ENTRYPOINT ["dotnet", "Enquete.Server.dll"]
