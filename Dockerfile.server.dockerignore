@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.git/
+.github/
+.vs/
+.vscode/
+.agents/
+AGENTS.md
+TestResults/
+Enquete.Tests/
+Enquete.Client/

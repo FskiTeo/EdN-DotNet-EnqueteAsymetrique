@@ -7,7 +7,7 @@ RUN dotnet restore Enquete.Server/Enquete.Server.csproj
 
 COPY Enquete.Shared/ Enquete.Shared/
 COPY Enquete.Server/ Enquete.Server/
-RUN dotnet publish Enquete.Server/Enquete.Server.csproj -c Release -o /app/publish --no-restore /p:UseAppHost=false
+RUN rm -rf Enquete.Shared/bin Enquete.Shared/obj Enquete.Server/bin Enquete.Server/obj && dotnet publish Enquete.Server/Enquete.Server.csproj -c Release -o /app/publish /p:UseAppHost=false
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
