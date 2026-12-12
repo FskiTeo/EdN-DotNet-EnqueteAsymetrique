@@ -24,8 +24,9 @@
     </div>
 
     <div class="d-flex flex-wrap align-items-center gap-2">
-        <div class="border rounded px-3 py-1 bg-light text-center" title="Temps restant dans la phase courante">
-            <div class="small text-muted lh-1">Chrono</div>
+        <div class="border rounded px-3 py-1 text-center @(IsTimerCritical ? "border-danger bg-danger-subtle text-danger" : "bg-light")"
+             title="Temps restant dans la phase courante">
+            <div class="small @(IsTimerCritical ? "text-danger fw-semibold" : "text-muted") lh-1">Chrono</div>
             <div class="fs-5 fw-bold font-monospace lh-sm">@FormattedRemainingTime</div>
         </div>
 
@@ -123,6 +124,11 @@ else if (_snapshot is not null)
                 </p>
             </div>
         </div>
+    }
+
+    @if (IsActivePhase)
+    {
+        <RoleMissionBriefing Role="_snapshot.Self.Role" Phase="CurrentPhase" />
     }
 
     <div class="row g-3 mb-3">
@@ -251,6 +257,12 @@ else if (_snapshot is not null)
     private GamePhase CurrentPhase => _phase;
 
     private GameOutcome CurrentOutcome => _outcome;
+
+    private bool IsActivePhase =>
+        CurrentPhase is GamePhase.Briefing or GamePhase.Enquete or GamePhase.Deliberation;
+
+    private bool IsTimerCritical =>
+        IsActivePhase && _remainingSeconds is > 0 and <= 30;
 
     private string ScenarioDisplayTitle
     {

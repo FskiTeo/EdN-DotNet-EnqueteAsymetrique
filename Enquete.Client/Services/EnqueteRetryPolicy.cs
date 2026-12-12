@@ -19,12 +19,12 @@ public sealed class EnqueteRetryPolicy : IRetryPolicy
         TimeSpan.FromSeconds(30)
     ];
 
-    private readonly Func<bool>? _shouldStopRetrying;
+    private readonly Func<RetryContext, bool>? _shouldStopRetrying;
     private readonly Action<int, TimeSpan?>? _onRetryScheduled;
     private readonly int _maxRetryAttempts;
 
     public EnqueteRetryPolicy(
-        Func<bool>? shouldStopRetrying = null,
+        Func<RetryContext, bool>? shouldStopRetrying = null,
         Action<int, TimeSpan?>? onRetryScheduled = null,
         int maxRetryAttempts = MaxRetryAttempts)
     {
@@ -39,7 +39,7 @@ public sealed class EnqueteRetryPolicy : IRetryPolicy
     {
         ArgumentNullException.ThrowIfNull(retryContext);
 
-        if (_shouldStopRetrying?.Invoke() == true)
+        if (_shouldStopRetrying?.Invoke(retryContext) == true)
         {
             return null;
         }

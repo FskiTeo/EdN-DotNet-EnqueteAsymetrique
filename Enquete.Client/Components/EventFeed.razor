@@ -16,8 +16,8 @@
                     <li class="list-group-item px-0">
                         <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1">
                             <div class="d-flex flex-wrap align-items-center gap-1">
-                                <span class="badge @GetPhaseBadgeClass(gameEvent.Phase)">
-                                    @FormatPhase(gameEvent.Phase)
+                                <span class="badge @GameDisplayFormatter.GetPhaseBadgeClass(gameEvent.Phase)">
+                                    @GameDisplayFormatter.FormatPhase(gameEvent.Phase)
                                 </span>
                                 @if (!string.IsNullOrWhiteSpace(gameEvent.Category))
                                 {
@@ -44,24 +44,4 @@
 
     private IEnumerable<GameEventDto> OrderedEvents =>
         Events.OrderByDescending(e => e.OccurredAtUtc);
-
-    private static string FormatPhase(GamePhase phase) => phase switch
-    {
-        GamePhase.Lobby => "Lobby",
-        GamePhase.Briefing => "Briefing",
-        GamePhase.Enquete => "Enquête",
-        GamePhase.Deliberation => "Délibération",
-        GamePhase.Terminee => "Terminée",
-        _ => phase.ToString()
-    };
-
-    private static string GetPhaseBadgeClass(GamePhase phase) => phase switch
-    {
-        GamePhase.Lobby => "bg-primary",
-        GamePhase.Briefing => "bg-info text-dark",
-        GamePhase.Enquete => "bg-warning text-dark",
-        GamePhase.Deliberation => "bg-danger",
-        GamePhase.Terminee => "bg-secondary",
-        _ => "bg-secondary"
-    };
 }
