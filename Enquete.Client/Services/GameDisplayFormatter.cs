@@ -80,6 +80,26 @@ public static class GameDisplayFormatter
         _ => "bg-secondary"
     };
 
+    public static string FormatConfidentiality(ConfidentialityLevel level) => level switch
+    {
+        ConfidentialityLevel.Public => "Public",
+        ConfidentialityLevel.Restreint => "Restreint",
+        ConfidentialityLevel.Confidentiel => "Confidentiel",
+        ConfidentialityLevel.SecretCamp => "Secret de camp",
+        ConfidentialityLevel.MaitreDuJeu => "Maître du Jeu",
+        _ => level.ToString()
+    };
+
+    public static string GetConfidentialityBadgeClass(ConfidentialityLevel level) => level switch
+    {
+        ConfidentialityLevel.Public => "bg-success",
+        ConfidentialityLevel.Restreint => "bg-info text-dark",
+        ConfidentialityLevel.Confidentiel => "bg-warning text-dark",
+        ConfidentialityLevel.SecretCamp => "bg-danger",
+        ConfidentialityLevel.MaitreDuJeu => "bg-dark text-warning border border-warning",
+        _ => "bg-secondary"
+    };
+
     public static string FormatAction(ActionType action) => action switch
     {
         ActionType.Inspecter => "Inspecter",

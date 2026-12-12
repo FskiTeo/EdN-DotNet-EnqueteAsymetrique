@@ -205,7 +205,29 @@ else if (_debriefing is not null)
             return;
         }
 
-        _ = InvokeAsync(StateHasChanged);
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (status == HubConnectionStatus.Connected &&
+                _debriefing is null &&
+                !_isLoading &&
+                !string.IsNullOrWhiteSpace(_loadedSessionId))
+            {
+                await LoadDebriefingAsync();
+                if (!_disposed)
+                {
+                    StateHasChanged();
+                }
+
+                return;
+            }
+
+            StateHasChanged();
+        });
     }
 
     private void OnDebriefingReceived(DebriefingDto debriefing)

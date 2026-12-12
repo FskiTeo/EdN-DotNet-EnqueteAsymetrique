@@ -15,7 +15,7 @@
                     <option value="">Tous les niveaux</option>
                     @foreach (var level in Enum.GetValues<ConfidentialityLevel>())
                     {
-                        <option value="@level">@FormatConfidentiality(level)</option>
+                        <option value="@level">@GameDisplayFormatter.FormatConfidentiality(level)</option>
                     }
                 </select>
             </div>
@@ -62,9 +62,9 @@
                             <h3 class="h6 mb-0">@clue.Title</h3>
                             <div class="d-flex flex-wrap align-items-center gap-1">
                                 <ConfidentialityBadge Level="@clue.Confidentiality" />
-                                <span class="badge @GetHabilitationBadgeClass(clue.RequiredHabilitation)"
+                                <span class="badge @GameDisplayFormatter.GetHabilitationBadgeClass(clue.RequiredHabilitation)"
                                       title="Habilitation minimale requise">
-                                    Hab. @FormatHabilitation(clue.RequiredHabilitation)
+                                    Hab. @GameDisplayFormatter.FormatHabilitation(clue.RequiredHabilitation)
                                 </span>
                             </div>
                         </div>
@@ -172,32 +172,4 @@
         _selectedLevelFilter = string.Empty;
         _searchText = string.Empty;
     }
-
-    private static string FormatConfidentiality(ConfidentialityLevel level) => level switch
-    {
-        ConfidentialityLevel.Public => "Public",
-        ConfidentialityLevel.Restreint => "Restreint",
-        ConfidentialityLevel.Confidentiel => "Confidentiel",
-        ConfidentialityLevel.SecretCamp => "Secret de camp",
-        ConfidentialityLevel.MaitreDuJeu => "Maître du Jeu",
-        _ => level.ToString()
-    };
-
-    private static string FormatHabilitation(HabilitationLevel habilitation) => habilitation switch
-    {
-        HabilitationLevel.Public => "Public",
-        HabilitationLevel.Confidentiel => "Confidentiel",
-        HabilitationLevel.Secret => "Secret",
-        HabilitationLevel.TopSecret => "Top Secret",
-        _ => habilitation.ToString()
-    };
-
-    private static string GetHabilitationBadgeClass(HabilitationLevel habilitation) => habilitation switch
-    {
-        HabilitationLevel.Public => "bg-secondary",
-        HabilitationLevel.Confidentiel => "bg-primary",
-        HabilitationLevel.Secret => "bg-warning text-dark",
-        HabilitationLevel.TopSecret => "bg-danger",
-        _ => "bg-secondary"
-    };
 }

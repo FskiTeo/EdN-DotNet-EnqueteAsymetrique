@@ -1,0 +1,88 @@
+@if (CurrentBriefing is { } briefing)
+{
+    <section class="card @CardBorderClass mb-3" aria-label="Consigne de mission">
+        <div class="card-header py-2 d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <span class="fw-semibold">Briefing de mission</span>
+                <span class="badge @GameDisplayFormatter.GetRoleBadgeClass(Role)">
+                    @GameDisplayFormatter.FormatRole(Role)
+                </span>
+            </div>
+            <span class="badge @GameDisplayFormatter.GetPhaseBadgeClass(Phase)">
+                @GameDisplayFormatter.FormatPhase(Phase)
+            </span>
+        </div>
+        <div class="card-body py-2 px-3 small">
+            <div class="mb-1">
+                <span class="fw-semibold">Consigne :</span> @briefing.Mission
+            </div>
+            <div>
+                <span class="fw-semibold">Objectif tactique :</span> @briefing.TacticalObjective
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public GameRole Role { get; set; }
+
+    [Parameter, EditorRequired]
+    public GamePhase Phase { get; set; }
+
+    private string CardBorderClass => Role switch
+    {
+        GameRole.Enqueteur => "border-primary",
+        GameRole.Analyste => "border-info",
+        GameRole.AgentDouble => "border-danger",
+        GameRole.MaitreDuJeu => "border-warning",
+        _ => "border-secondary"
+    };
+
+    private MissionBriefingContent? CurrentBriefing => (Role, Phase) switch
+    {
+        (GameRole.Enqueteur, GamePhase.Briefing) => new(
+            "Prenez connaissance du scénario et repérez les cibles prioritaires à inspecter dès l'ouverture de l'enquête.",
+            "Planifiez vos premières inspections et préparez la coordination avec vos partenaires habilités."),
+        (GameRole.Enqueteur, GamePhase.Enquete) => new(
+            "Inspectez les cibles disponibles sur le terrain pour recueillir des preuves directes.",
+            "Accumulez des indices exploitables et transmettez les éléments pertinents aux coéquipiers habilités."),
+        (GameRole.Enqueteur, GamePhase.Deliberation) => new(
+            "Confrontez les preuves réunies et évaluez la cohérence des pistes contre chaque suspect.",
+            "Portez une accusation formelle et motivée avant l'expiration du temps imparti."),
+
+        (GameRole.Analyste, GamePhase.Briefing) => new(
+            "Étudiez le cadre du dossier afin de structurer votre grille de recoupement des preuves.",
+            "Identifiez les cibles stratégiques et préparez le tri des indices par niveau de confidentialité."),
+        (GameRole.Analyste, GamePhase.Enquete) => new(
+            "Recoupez les indices reçus, vérifiez leur provenance et complétez l'analyse sur les cibles clés.",
+            "Dégagez les liens décisifs et diffusez vos synthèses aux destinataires disposant de l'habilitation requise."),
+        (GameRole.Analyste, GamePhase.Deliberation) => new(
+            "Consolidez la chronologie des faits et validez l'ensemble des preuves retenues au dossier.",
+            "Appuyez la désignation du suspect le plus solidement incriminé par les indices vérifiés."),
+
+        (GameRole.AgentDouble, GamePhase.Briefing) => new(
+            "Assimilez votre couverture et repérez les cibles sensibles du scénario sans attirer l'attention.",
+            "Préparez votre double jeu et identifiez les leviers d'entrave les plus discrets."),
+        (GameRole.AgentDouble, GamePhase.Enquete) => new(
+            "Sabotez discrètement les cibles stratégiques tout en maintenant une participation crédible.",
+            "Entravez l'exploitation des preuves clés et orientez les soupçons vers de fausses pistes."),
+        (GameRole.AgentDouble, GamePhase.Deliberation) => new(
+            "Entretenez le doute sur les éléments compromettants et détournez la décision finale.",
+            "Provoquez une erreur d'accusation ou gagnez du temps jusqu'à l'échéance du chrono."),
+
+        (GameRole.MaitreDuJeu, GamePhase.Briefing) => new(
+            "Supervisez la mise en place de la session et passez en revue les cibles ainsi que les suspects du scénario.",
+            "Préparez le suivi du rythme de partie et la diffusion ciblée des premiers éléments."),
+        (GameRole.MaitreDuJeu, GamePhase.Enquete) => new(
+            "Observez la progression des inspections et régulez la circulation des informations.",
+            "Transmettez les indices sensibles uniquement aux participants pertinents selon leur habilitation."),
+        (GameRole.MaitreDuJeu, GamePhase.Deliberation) => new(
+            "Arbitrez la phase finale d'analyse et de prise de décision sans intervenir dans les accusations.",
+            "Veillez au respect du temps restant et de la confidentialité jusqu'à la clôture de la partie."),
+
+        _ => null
+    };
+
+    private sealed record MissionBriefingContent(string Mission, string TacticalObjective);
+}

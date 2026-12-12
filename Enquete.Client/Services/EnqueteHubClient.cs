@@ -492,7 +492,10 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
                 options.AccessTokenProvider = RequestAccessTokenAsync;
             })
             .WithAutomaticReconnect(new EnqueteRetryPolicy(
-                () => RequiresReauthentication || Volatile.Read(ref _disposed) != 0,
+                retryContext =>
+                    RequiresReauthentication ||
+                    Volatile.Read(ref _disposed) != 0 ||
+                    HandleRetryFailureRequiresReauth(retryContext.RetryReason),
                 HandleRetryScheduled))
             .Build();
 
@@ -901,6 +904,29 @@ public sealed partial class EnqueteHubClient : IAsyncDisposable
 
         var delay = remaining - TokenRefreshLeadTime;
         return delay > MaxTokenRefreshDelay ? MaxTokenRefreshDelay : delay;
+    }
+
+    private bool HandleRetryFailureRequiresReauth(Exception? retryReason)
+    {
+        if (!IsAuthenticationFailure(retryReason))
+        {
+            return false;
+        }
+
+        bool stateChanged;
+        lock (_stateLock)
+        {
+            stateChanged = !_requiresReauthentication;
+            _requiresReauthentication = true;
+        }
+
+        _logger.LogWarning("Reconnexion SignalR interrompue suite à un échec d'authentification.");
+        if (stateChanged)
+        {
+            StateChanged?.Invoke();
+        }
+
+        return true;
     }
 
     private void HandleRetryScheduled(int attempt, TimeSpan? delay)
