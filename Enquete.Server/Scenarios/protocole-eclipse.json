@@ -1,0 +1,293 @@
+{
+  "scenarioId": "protocole-eclipse",
+  "title": "Protocole Éclipse",
+  "description": "Une commande orbitale non autorisée menace de décrocher le satellite Éclipse-4. Démasquez le saboteur interne avant la fenêtre critique tout en déjouant l'agent double.",
+  "minPlayers": 3,
+  "maxPlayers": 4,
+  "phases": [
+    {
+      "phase": "Briefing",
+      "durationSeconds": 45,
+      "description": "Lecture des ordres de mission, vérification des habilitations et répartition des accès d'enquête."
+    },
+    {
+      "phase": "Enquete",
+      "durationSeconds": 270,
+      "description": "Inspection des systèmes orbitaux et physiques, recoupement des journaux et transmission sécurisée d'indices."
+    },
+    {
+      "phase": "Deliberation",
+      "durationSeconds": 75,
+      "description": "Synthèse finale des alibis et accusation formelle du saboteur avant la fenêtre critique."
+    }
+  ],
+  "targets": [
+    {
+      "targetId": "console_telemetrie",
+      "label": "Console de télémétrie orbitale",
+      "category": "Numérique",
+      "description": "Poste maître d'injection des commandes d'attitude et de correctifs logiciels vers Éclipse-4.",
+      "isInspectable": true,
+      "isSabotable": true,
+      "allowedRoles": []
+    },
+    {
+      "targetId": "sas_salle_blanche",
+      "label": "Sas de la salle blanche",
+      "category": "Physique",
+      "description": "Contrôleur biométrique et lecteur de badges journalisant les entrées vers les baies de contrôle.",
+      "isInspectable": true,
+      "isSabotable": true,
+      "allowedRoles": []
+    },
+    {
+      "targetId": "baie_maintenance_b",
+      "label": "Baie de maintenance B",
+      "category": "Matériel",
+      "description": "Terminal local de diagnostic matériel relié directement au bus de liaison montante du satellite.",
+      "isInspectable": true,
+      "isSabotable": true,
+      "allowedRoles": []
+    },
+    {
+      "targetId": "registre_habilitations",
+      "label": "Registre des habilitations et comptes",
+      "category": "Administratif",
+      "description": "Annuaire scellé associant chaque identifiant opérateur de quart aux membres de l'équipe de vol.",
+      "isInspectable": true,
+      "isSabotable": false,
+      "allowedRoles": []
+    },
+    {
+      "targetId": "boite_noire_liaison",
+      "label": "Boîte noire de liaison montante",
+      "category": "Sécurité",
+      "description": "Enregistreur passif horodaté des certificats d'autorisation et des journaux de conformité.",
+      "isInspectable": true,
+      "isSabotable": false,
+      "allowedRoles": []
+    }
+  ],
+  "suspects": [
+    {
+      "suspectId": "suspect_bouchard",
+      "displayName": "Marc Bouchard",
+      "roleOrTitle": "Directeur de vol",
+      "summary": "Supervise la salle de contrôle nocturne et valide les manœuvres nominales d'Éclipse-4.",
+      "isCulprit": false,
+      "motive": null
+    },
+    {
+      "suspectId": "suspect_renard",
+      "displayName": "Élodie Renard",
+      "roleOrTitle": "Architecte Cryptographie",
+      "summary": "Conçoit les clés de signature des télécommandes orbitales et les procédures d'audit.",
+      "isCulprit": false,
+      "motive": null
+    },
+    {
+      "suspectId": "suspect_lefevre",
+      "displayName": "Damien Lefèvre",
+      "roleOrTitle": "Ingénieur Propulsion",
+      "summary": "Responsable des séquences de poussée d'apogée et de la maintenance sur les baies locales.",
+      "isCulprit": true,
+      "motive": "Chantage financier exercé par un opérateur spatial concurrent en échange du décrochage contrôlé d'Éclipse-4."
+    },
+    {
+      "suspectId": "suspect_marchand",
+      "displayName": "Sonia Marchand",
+      "roleOrTitle": "Responsable Conformité",
+      "summary": "Contrôle la traçabilité réglementaire des certificats et des opérations hors fenêtre nominale.",
+      "isCulprit": false,
+      "motive": null
+    }
+  ],
+  "clues": [
+    {
+      "clueId": "clue_eclipse_briefing_public",
+      "title": "Bulletin d'alerte Éclipse-4",
+      "content": "Une séquence de décrochage non autorisée a été injectée à 03h43 vers le satellite Éclipse-4. Quatre membres du personnel étaient astreints cette nuit : identifiez l'auteur interne avant la fenêtre critique.",
+      "confidentiality": "Public",
+      "requiredHabilitation": "Public",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ],
+      "sourceTargetId": null,
+      "isInitialBriefingClue": true
+    },
+    {
+      "clueId": "clue_eclipse_mission_agent_double",
+      "title": "Directive clandestine : Opération Éclipse",
+      "content": "Votre objectif est de couvrir l'injection orbitale : sabotez deux cibles sensibles (console_telemetrie, sas_salle_blanche ou baie_maintenance_b) ou provoquez deux fausses accusations avant la fin de la délibération.",
+      "confidentiality": "SecretCamp",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "agent_double"
+      ],
+      "sourceTargetId": null,
+      "isInitialBriefingClue": true
+    },
+    {
+      "clueId": "clue_eclipse_dossier_mj",
+      "title": "Dossier Maître du Jeu — Protocole Éclipse",
+      "content": "Coupable réel : Damien Lefèvre (suspect_lefevre, compte op_prop_dl). Marc Bouchard, Élodie Renard et Sonia Marchand disposent chacun d'un alibi vérifiable via les cibles d'enquête.",
+      "confidentiality": "MaitreDuJeu",
+      "requiredHabilitation": "TopSecret",
+      "targetRoles": [
+        "maitre_du_jeu"
+      ],
+      "sourceTargetId": null,
+      "isInitialBriefingClue": true
+    },
+    {
+      "clueId": "clue_eclipse_patch_fantome",
+      "title": "Analyse du correctif PATCH-ECLIPSE-09",
+      "content": "La télémétrie révèle l'injection du correctif furtif PATCH-ECLIPSE-09. Marc Bouchard participait au même instant à un exercice hors ligne scellé en salle annexe, ce qui l'écarte formellement.",
+      "confidentiality": "Restreint",
+      "requiredHabilitation": "Secret",
+      "targetRoles": [
+        "analyste"
+      ],
+      "sourceTargetId": "console_telemetrie",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_eclipse_badge_nuit",
+      "title": "Journal physique du sas à 03h42",
+      "content": "Un badge de maintenance interne a déverrouillé le sas de la salle blanche à 03h42. L'horodatage confirme qu'Élodie Renard était en visioconférence enregistrée avec l'audit crypto de 03h30 à 04h00.",
+      "confidentiality": "Restreint",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "enqueteur"
+      ],
+      "sourceTargetId": "sas_salle_blanche",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_eclipse_empreinte_thermique",
+      "title": "Signature thermique sur la baie B",
+      "content": "Les capteurs de la baie de maintenance B attestent d'une exécution locale directe à 03h43, moins d'une minute après l'ouverture du sas de la salle blanche.",
+      "confidentiality": "Confidentiel",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "enqueteur"
+      ],
+      "sourceTargetId": "baie_maintenance_b",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_eclipse_faille_baie",
+      "title": "Port de diagnostic non scellé",
+      "content": "Le tampon de diagnostic de la baie de maintenance B reste accessible sans verrouillage matériel : idéal pour une altération silencieuse des journaux.",
+      "confidentiality": "SecretCamp",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "agent_double"
+      ],
+      "sourceTargetId": "baie_maintenance_b",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_eclipse_compte_propulsion",
+      "title": "Correspondance du compte op_prop_dl",
+      "content": "Le registre scellé des habilitations associe sans ambiguïté l'identifiant privilégié op_prop_dl et son jeton nocturne à Damien Lefèvre, Ingénieur Propulsion.",
+      "confidentiality": "Confidentiel",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "analyste"
+      ],
+      "sourceTargetId": "registre_habilitations",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_eclipse_journal_conformite",
+      "title": "Audit de suspension des certificats",
+      "content": "La boîte noire prouve que le certificat de Sonia Marchand était suspendu pour maintenance programmée depuis 22h00, rendant toute commande de sa part impossible.",
+      "confidentiality": "Public",
+      "requiredHabilitation": "Public",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ],
+      "sourceTargetId": "boite_noire_liaison",
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_eclipse_signature_console",
+      "title": "Corrélation PATCH-ECLIPSE-09 / op_prop_dl",
+      "content": "La télémétrie orbitale relie la signature du correctif PATCH-ECLIPSE-09 au compte op_prop_dl exécuté en local depuis la baie de maintenance B.",
+      "confidentiality": "Restreint",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ],
+      "sourceTargetId": null,
+      "isInitialBriefingClue": false
+    },
+    {
+      "clueId": "clue_eclipse_canal_brouillage",
+      "title": "Fenêtre de brouillage RF",
+      "content": "Le passage hors visibilité sol neutralise temporairement les alertes d'intégrité sur la console de télémétrie et le sas de la salle blanche.",
+      "confidentiality": "SecretCamp",
+      "requiredHabilitation": "Confidentiel",
+      "targetRoles": [
+        "agent_double"
+      ],
+      "sourceTargetId": null,
+      "isInitialBriefingClue": false
+    }
+  ],
+  "scriptedEvents": [
+    {
+      "eventId": "evt_eclipse_ouverture_briefing",
+      "triggerPhase": "Briefing",
+      "triggerAfterSeconds": 0,
+      "message": "Ouverture du briefing de crise : Éclipse-4 dérivera hors orbite si le saboteur n'est pas identifié à temps.",
+      "category": "Phase",
+      "unlockClueId": null,
+      "targetRoles": []
+    },
+    {
+      "eventId": "evt_eclipse_alerte_orbite",
+      "triggerPhase": "Enquete",
+      "triggerAfterSeconds": 90,
+      "message": "Alerte orbitale : le recoupement automatique lie l'exécution de PATCH-ECLIPSE-09 au compte op_prop_dl sur la baie B.",
+      "category": "Alerte",
+      "unlockClueId": "clue_eclipse_signature_console",
+      "targetRoles": [
+        "enqueteur",
+        "analyste"
+      ]
+    },
+    {
+      "eventId": "evt_eclipse_fenetre_brouillage",
+      "triggerPhase": "Enquete",
+      "triggerAfterSeconds": 180,
+      "message": "Fenêtre covert ouverte : la perte temporaire de télémétrie sol masque toute action de sabotage pendant ce créneau.",
+      "category": "Covert",
+      "unlockClueId": "clue_eclipse_canal_brouillage",
+      "targetRoles": [
+        "agent_double"
+      ]
+    },
+    {
+      "eventId": "evt_eclipse_ouverture_deliberation",
+      "triggerPhase": "Deliberation",
+      "triggerAfterSeconds": 0,
+      "message": "Phase de délibération ouverte : confrontez les preuves et déposez votre accusation finale.",
+      "category": "Phase",
+      "unlockClueId": null,
+      "targetRoles": []
+    }
+  ],
+  "victoryConditions": {
+    "culpritSuspectId": "suspect_lefevre",
+    "maxFalseAccusations": 2,
+    "sabotagesRequiredForAgentDouble": 2,
+    "investigatorsVictorySummary": "La cellule d'enquête a démasqué Damien Lefèvre et neutralisé le correctif PATCH-ECLIPSE-09 avant le décrochage d'Éclipse-4.",
+    "agentDoubleVictorySummary": "L'agent double a saboté les systèmes critiques ou saturé les fausses accusations, précipitant la perte d'Éclipse-4.",
+    "timeExpiredSummary": "La fenêtre orbitale critique s'est refermée avant qu'une accusation concluante ne soit portée."
+  }
+}
