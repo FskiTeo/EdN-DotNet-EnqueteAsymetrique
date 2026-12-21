@@ -1,0 +1,118 @@
+services:
+  keycloak:
+    build:
+      context: .
+      dockerfile: Dockerfile.keycloak
+    command:
+      - start-dev
+      - --import-realm
+    expose:
+      - "8080"
+    environment:
+      # Credentials admin auto-générés par Coolify (éditables dans l'UI Coolify)
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${SERVICE_USER_KEYCLOAK}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${SERVICE_PASSWORD_KEYCLOAK}
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_ENABLED: "true"
+      # Obligatoire derrière Traefik (terminaison TLS sur le proxy Coolify)
+      KC_PROXY_HEADERS: xforwarded
+      # Domaine public Keycloak géré par Coolify (ex: https://auth.example.com, sans port)
+      KC_HOSTNAME: ${SERVICE_URL_KEYCLOAK}
+      # Permet au serveur .NET d'interroger Keycloak en interne (http://keycloak:8080)
+      # tout en conservant un issuer JWT public (https://auth.example.com/realms/enquete)
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      # Injecté dans redirectUris, webOrigins et post.logout.redirect.uris au 1er import
+      CLIENT_PUBLIC_URL: ${SERVICE_URL_CLIENT}
+      # Comptes joueurs créés au 1er import (mots de passe auto-générés par Coolify)
+      MJ_USERNAME: ${MJ_USERNAME:-mj1}
+      MJ_PASSWORD: ${SERVICE_PASSWORD_MJ}
+      ENQUETEUR_USERNAME: ${ENQUETEUR_USERNAME:-enqueteur1}
+      ENQUETEUR_PASSWORD: ${SERVICE_PASSWORD_ENQUETEUR}
+      ANALYSTE_USERNAME: ${ANALYSTE_USERNAME:-analyste1}
+      ANALYSTE_PASSWORD: ${SERVICE_PASSWORD_ANALYSTE}
+      AGENTDOUBLE_USERNAME: ${AGENTDOUBLE_USERNAME:-agentdouble1}
+      AGENTDOUBLE_PASSWORD: ${SERVICE_PASSWORD_AGENTDOUBLE}
+    volumes:
+      # Persiste uniquement la base H2 sans masquer /opt/keycloak/data/import/
+      - keycloak-data:/opt/keycloak/data/h2
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+    restart: unless-stopped
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    expose:
+      - "5244"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5244
+      # Déclare le domaine public API/SignalR dans Coolify (ex: https://api.example.com, sans port)
+      PUBLIC_SERVER_URL: ${SERVICE_URL_SERVER}
+      # Backchannel interne Docker vers Keycloak
+      Keycloak__Authority: http://keycloak:8080/realms/enquete
+      Keycloak__Audience: enquete-server
+      Keycloak__RequireHttpsMetadata: "false"
+      # CORS autorisant uniquement le domaine public du client Blazor
+      Cors__AllowedOrigins__0: ${SERVICE_URL_CLIENT}
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5244 && printf 'GET /health HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  client:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    expose:
+      - "80"
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      server:
+        condition: service_healthy
+    environment:
+      PUBLIC_CLIENT_URL: ${SERVICE_URL_CLIENT}
+      OIDC_AUTHORITY: ${SERVICE_URL_KEYCLOAK}/realms/enquete
+      SERVER_BASE_URL: ${SERVICE_URL_SERVER}
+    # Génère appsettings.json au démarrage avec les domaines Coolify
+    # (Nginx sert /appsettings.json avec Cache-Control: no-store)
+    command:
+      - /bin/sh
+      - -c
+      - |
+        cat <<EOF > /usr/share/nginx/html/appsettings.json
+        {
+          "Oidc": {
+            "Authority": "$${OIDC_AUTHORITY}",
+            "ClientId": "enquete-client",
+            "ResponseType": "code",
+            "DefaultScopes": ["openid", "profile", "email"]
+          },
+          "Server": {
+            "BaseUrl": "$${SERVER_BASE_URL}"
+          }
+        }
+        EOF
+        exec nginx -g "daemon off;"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  keycloak-data:

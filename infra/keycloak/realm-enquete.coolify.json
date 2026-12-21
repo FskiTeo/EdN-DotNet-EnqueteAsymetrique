@@ -1,0 +1,215 @@
+{
+  "realm": "enquete",
+  "displayName": "Enquete Asymetrique",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "rememberMe": false,
+  "verifyEmail": false,
+  "roles": {
+    "realm": [
+      {
+        "name": "enqueteur",
+        "description": "Enquêteur sur le terrain",
+        "composite": false,
+        "clientRole": false
+      },
+      {
+        "name": "analyste",
+        "description": "Analyste du renseignement",
+        "composite": false,
+        "clientRole": false
+      },
+      {
+        "name": "agent_double",
+        "description": "Agent double infiltré",
+        "composite": false,
+        "clientRole": false
+      },
+      {
+        "name": "maitre_du_jeu",
+        "description": "Maître du jeu orchestrateur",
+        "composite": false,
+        "clientRole": false
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "enquete-client",
+      "name": "Enquete Blazor WASM Client",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "redirectUris": [
+        "${CLIENT_PUBLIC_URL}/authentication/login-callback",
+        "${CLIENT_PUBLIC_URL}/*"
+      ],
+      "webOrigins": [
+        "${CLIENT_PUBLIC_URL}"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${CLIENT_PUBLIC_URL}/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "enquete-server-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "enquete-server",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "habilitation",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "habilitation",
+            "claim.name": "habilitation",
+            "jsonType.label": "int",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "realm-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "realm_access.roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "enquete-server",
+      "name": "Enquete SignalR API Server",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "bearerOnly": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    }
+  ],
+  "users": [
+    {
+      "username": "${ENQUETEUR_USERNAME}",
+      "email": "${ENQUETEUR_USERNAME}@enquete.local",
+      "firstName": "Enqueteur",
+      "lastName": "Un",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${ENQUETEUR_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "habilitation": [
+          "1"
+        ]
+      },
+      "realmRoles": [
+        "enqueteur"
+      ]
+    },
+    {
+      "username": "${ANALYSTE_USERNAME}",
+      "email": "${ANALYSTE_USERNAME}@enquete.local",
+      "firstName": "Analyste",
+      "lastName": "Un",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${ANALYSTE_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "habilitation": [
+          "2"
+        ]
+      },
+      "realmRoles": [
+        "analyste"
+      ]
+    },
+    {
+      "username": "${AGENTDOUBLE_USERNAME}",
+      "email": "${AGENTDOUBLE_USERNAME}@enquete.local",
+      "firstName": "Agent",
+      "lastName": "Double",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${AGENTDOUBLE_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "habilitation": [
+          "2"
+        ]
+      },
+      "realmRoles": [
+        "agent_double"
+      ]
+    },
+    {
+      "username": "${MJ_USERNAME}",
+      "email": "${MJ_USERNAME}@enquete.local",
+      "firstName": "Maitre",
+      "lastName": "DuJeu",
+      "enabled": true,
+      "emailVerified": true,
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${MJ_PASSWORD}",
+          "temporary": false
+        }
+      ],
+      "attributes": {
+        "habilitation": [
+          "3"
+        ]
+      },
+      "realmRoles": [
+        "maitre_du_jeu"
+      ]
+    }
+  ]
+}

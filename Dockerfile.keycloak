@@ -1,0 +1,3 @@
+FROM quay.io/keycloak/keycloak:26.1
+
+COPY --chown=1000:0 infra/keycloak/realm-enquete.coolify.json /opt/keycloak/data/import/realm-enquete.json

@@ -16,7 +16,8 @@ EnqueteAsymetrique/
 ├── Enquete.Tests/               # Tests unitaires xUnit et tests d'intégration WebApplicationFactory
 ├── infra/
 │   ├── keycloak/
-│   │   └── realm-enquete.json   # Provisioning automatique du realm, clients, mappers, rôles et comptes de test
+│   │   ├── realm-enquete.json          # Provisioning local/CI (comptes de test dev)
+│   │   └── realm-enquete.coolify.json  # Provisioning Coolify (identifiants & domaine injectés par env)
 │   ├── nginx/
 │   │   └── default.conf         # Configuration Nginx pour servir Blazor WASM (SPA, WASM MIME, headers, /health)
 │   └── ci/
@@ -25,6 +26,7 @@ EnqueteAsymetrique/
 ├── Dockerfile.server            # Image multi-stage pour Enquete.Server
 ├── Dockerfile.client            # Image multi-stage (SDK .NET 10 + nginx:1.27-alpine) pour Enquete.Client
 ├── docker-compose.yml           # Orchestration locale complète (keycloak + server + client)
+├── docker-compose.coolify.yml   # Orchestration Coolify (Traefik, SERVICE_URL_*, secrets auto-générés)
 └── EnqueteAsymetrique.slnx
 ```
 
@@ -58,6 +60,23 @@ Pour arrêter et nettoyer les conteneurs :
 ```bash
 docker compose down
 ```
+
+---
+
+## Déploiement sur Coolify
+
+Utilisez `docker-compose.coolify.yml` (mode **Docker Compose** depuis ce dépôt Git). Aucun mot de passe de test n'est utilisé : les identifiants admin et joueurs sont injectés par variables d'environnement via `infra/keycloak/realm-enquete.coolify.json`.
+
+1. **Domaines (Configuration → Services dans Coolify)** — avec le port interne pour le routage Traefik (Coolify injecte les `SERVICE_URL_*` sans le port) :
+   - `keycloak` → `https://auth.example.com:8080`
+   - `server` → `https://api.example.com:5244`
+   - `client` → `https://enquete.example.com:80`
+2. **Variables d'environnement** :
+   - Coolify génère automatiquement `SERVICE_USER_KEYCLOAK`, `SERVICE_PASSWORD_KEYCLOAK` et les mots de passe des 4 comptes (`SERVICE_PASSWORD_MJ`, `SERVICE_PASSWORD_ENQUETEUR`, `SERVICE_PASSWORD_ANALYSTE`, `SERVICE_PASSWORD_AGENTDOUBLE`).
+   - Optionnel : personnalisez `MJ_USERNAME`, `ENQUETEUR_USERNAME`, `ANALYSTE_USERNAME`, `AGENTDOUBLE_USERNAME` avant le premier déploiement.
+   - `appsettings.json` (client Blazor) et les `redirectUris` / `webOrigins` Keycloak sont générés automatiquement depuis les domaines Coolify (`SERVICE_URL_*`).
+
+> **Note :** `--import-realm` n'importe le realm `enquete` qu'au **premier démarrage** (quand le volume `keycloak-data` est vide). Définissez ou vérifiez vos variables avant le premier déploiement.
 
 ---
 
